@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { loadLanguageSkill, skillNameFor } from "../skills.js";
+import { loadLanguageSkill, skillNameFor, parseSkill } from "../skills.js";
 
 const URL_ = "https://example.com/app";
 
@@ -29,3 +29,12 @@ for (const lang of ["python", "csharp", "c#", "java", "javascript", "typescript"
     assert.ok(!skill.fileList.includes("{{targetUrl}}") && !skill.rules.includes("{{targetUrl}}"));
   });
 }
+
+test("parseSkill gives the same result for LF and CRLF files", () => {
+  const lf = "---\nname: x\n---\n\n# T\n\n## Files\n\nline 1\nline 2\n\n## Rules\n\n- a\n- b\n";
+  const crlf = lf.replace(/\n/g, "\r\n");
+  const parsed = parseSkill(lf);
+  assert.deepEqual(parseSkill(crlf), parsed);
+  assert.equal(parsed.files, "line 1\nline 2");
+  assert.equal(parsed.rules, "- a\n- b");
+});
