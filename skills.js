@@ -4,8 +4,16 @@ import { fileURLToPath } from "url";
 
 const SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), "skills");
 
-// Languages migrated to skills so far. Others fall back to getLanguagePrompt().
-const LANGUAGE_SKILLS = { python: "qa-playwright-python" };
+// Every supported language has a skill; getLanguagePrompt() stays as the fallback
+// if a SKILL.md is missing or malformed.
+const LANGUAGE_SKILLS = {
+  python: "qa-playwright-python",
+  csharp: "qa-playwright-csharp",
+  "c#": "qa-playwright-csharp",
+  java: "qa-playwright-java",
+  javascript: "qa-playwright-javascript",
+  typescript: "qa-playwright-typescript"
+};
 
 export function skillNameFor(language) {
   return LANGUAGE_SKILLS[(language || "python").toLowerCase()] || null;
