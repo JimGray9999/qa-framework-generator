@@ -106,6 +106,15 @@ Text from a live page is attacker-controlled too, so the manual and agent paths 
   http(s) URL without credentials, canonicalised before it reaches a prompt or generated code. The canonical URL is also
   literal-safe (`literalSafeUrl`): `'`, `"`, backtick, `\`, `$`, `|`, `^`, `{`, `}`, `<`, `>` are percent-encoded, because the prompts
   embed it inside string literals in several languages and `URL.toString()` keeps e.g. apostrophes in paths.
+- **Rendered pages** (`pageRender.js`): a client-side app (e.g. Sauce Demo) serves an empty shell, so the plain fetch finds no
+  inputs or buttons. When the static pass finds nothing interactive, the page is rendered in headless Chromium and the same bounded
+  extraction runs on the resulting DOM (`pageData.rendered`). Optional: Playwright is loaded on demand and is NOT in `package.json`
+  (the lockfile must stay in sync); install with `npm install --no-save playwright && npx playwright install chromium`. Without it,
+  or with `QAFG_RENDER_PAGES=off`, the static result is kept. The browser is hostile-page exposure on the server, so: every request
+  it makes goes through `assertSafeUrl` (unsafe ones are aborted), images/media/fonts and service workers are blocked, each render uses
+  a throw-away context under one 15 s deadline, and only one render runs at a time. Gaps: DNS rebinding (the guard resolves separately
+  from the browser) and WebSockets are not covered. Tested against a local client-rendered fixture with real Chromium; not yet
+  exercised through `/api/generate` or against a real site.
 - **Model output and file destinations** (`agents/generated.js`): ONE resolver (`resolveGeneratedPath`) decides where a file goes, and
   validation, `/api/generate`, the Engineer, `/api/run-tests` staging and `/api/download-zip` export all use it (it used to be three
   different formulas). `name` may carry a directory; if it repeats or extends `path` (by whole segments) it wins, else it is appended.
