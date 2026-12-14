@@ -38,6 +38,6 @@ CRITICAL RULES for JavaScript:
 - Use the REAL selectors from the page analysis above
 - For assertions, prefer expect(page).toHaveTitle(...), expect(page).toHaveURL(...), expect(locator).toBeVisible() — these auto-retry
 - Do NOT use waitForSelector or waitForTimeout in tests; rely on auto-retrying matchers
-- Do NOT assume credentials; do NOT interact with cookie banners or modals
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or modals
 - Keep tests SIMPLE; prefer data-testid, aria-label, or CSS selectors over text matching
 - playwright.config.js MUST NOT pin a reporter (the runner passes --reporter at invocation time)

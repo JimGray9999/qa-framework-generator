@@ -38,6 +38,6 @@ CRITICAL RULES for TypeScript:
 - Strict mode is ON — no implicit any, no unused locals.
 - Prefer auto-retrying matchers: expect(page).toHaveTitle(...), expect(page).toHaveURL(...), expect(locator).toBeVisible(). Do NOT use waitForSelector or waitForTimeout.
 - Use the REAL selectors from the page analysis above
-- Do NOT assume credentials; do NOT interact with cookie banners or modals
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or modals
 - Keep tests SIMPLE; prefer data-testid, aria-label, or CSS selectors over text matching
 - testMatch MUST be '**/*.ts' in playwright.config.ts so test_*.ts files are discovered.

@@ -9,6 +9,7 @@ import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import archiver from "archiver";
 import { renderPage, renderingEnabled } from "./pageRender.js";
+import { extractDemoCredentials } from "./demoCredentials.js";
 import { generateWithProvider, detectProviders } from "./providers.js";
 import { loadLanguageSkill } from "./skills.js";
 import { rateLimit } from "./middleware/rateLimit.js";
@@ -317,7 +318,7 @@ function getLanguagePrompt(language, targetUrl) {
 - Base URL for tests: "${targetUrl}"
 - Use the REAL selectors from the page analysis above
 - For IsLoaded(): check await page.TitleAsync() or page.Url contains expected text, or await locator.CountAsync() > 0
-- Do NOT assume credentials; do NOT interact with cookie banners or modals
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or modals
 - Keep tests SIMPLE: verify page loads, title, key navigation
 - Use await locator.First when multiple matches possible; prefer data-testid, aria-label, or CSS selectors
 - Browser selection: Environment.GetEnvironmentVariable("BROWSER") ?? "chromium"
@@ -368,7 +369,7 @@ function getLanguagePrompt(language, targetUrl) {
 - Browser selection via System.getenv; default chromium.
 - Use the REAL selectors from the page analysis above
 - For isLoaded(): check page.title() contains expected text, or page.url() contains expected path, or page.locator(...).count() > 0
-- Do NOT assume credentials; do NOT interact with cookie banners or modals
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or modals
 - Keep tests SIMPLE; prefer data-testid, aria-label, or CSS selectors
 - Every test class needs a static Playwright+Browser created in @BeforeAll and closed in @AfterAll. Use try-with-resources only inside helpers; static fields + @AfterAll is the correct pattern here.`
     };
@@ -401,7 +402,7 @@ function getLanguagePrompt(language, targetUrl) {
 - Strict mode is ON — no implicit any, no unused locals.
 - Prefer auto-retrying matchers: expect(page).toHaveTitle(...), expect(page).toHaveURL(...), expect(locator).toBeVisible(). Do NOT use waitForSelector or waitForTimeout.
 - Use the REAL selectors from the page analysis above
-- Do NOT assume credentials; do NOT interact with cookie banners or modals
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or modals
 - Keep tests SIMPLE; prefer data-testid, aria-label, or CSS selectors over text matching
 - testMatch MUST be '**/*.ts' in playwright.config.ts so test_*.ts files are discovered.`
     };
@@ -434,7 +435,7 @@ function getLanguagePrompt(language, targetUrl) {
 - Use the REAL selectors from the page analysis above
 - For assertions, prefer expect(page).toHaveTitle(...), expect(page).toHaveURL(...), expect(locator).toBeVisible() — these auto-retry
 - Do NOT use waitForSelector or waitForTimeout in tests; rely on auto-retrying matchers
-- Do NOT assume credentials; do NOT interact with cookie banners or modals
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or modals
 - Keep tests SIMPLE; prefer data-testid, aria-label, or CSS selectors over text matching
 - playwright.config.js MUST NOT pin a reporter (the runner passes --reporter at invocation time)`
     };
@@ -478,9 +479,8 @@ function getLanguagePrompt(language, targetUrl) {
   - Check page.url contains expected path, OR
   - Use page.locator().count() > 0 instead of is_visible() for optional elements
 - Tests should verify page loads without errors, not specific elements that may change
-- Do NOT assume credentials exist
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or promotional overlays
 - Do NOT try to close modals or popups - they are unpredictable
-- Do NOT interact with cookie banners or promotional overlays
 - Keep tests SIMPLE - verify page loads, title is correct, key navigation works
 - When clicking elements, use page.locator("selector").first if multiple matches possible
 - Avoid "text=" selectors as they can match hidden screen-reader elements
@@ -543,6 +543,7 @@ async function analyzePage(targetUrl) {
       pageData.links = collect(/<a\b[^>]{0,300}?href="[^"]{1,300}"[^>]{0,300}>([^<]{1,60})<\/a>/gi, shortText, 5);
     };
     extract(staticHtml);
+    let finalHtml = staticHtml;
     // A client-rendered site (React, Vue, ...) serves an empty shell: nothing interactive was found.
     // Render it in a headless browser and read the real DOM instead. Optional: without Playwright
     // (or with QAFG_RENDER_PAGES=off) the static result is kept.
@@ -550,10 +551,12 @@ async function analyzePage(targetUrl) {
     if (nothingFound && renderingEnabled()) {
       const renderedHtml = await renderPage(targetUrl, { assertSafe: assertSafeUrl });
       if (renderedHtml) {
-        extract(renderedHtml.slice(0, 120_000));
+        finalHtml = renderedHtml.slice(0, 120_000);
+        extract(finalHtml);
         pageData.rendered = true;
       }
     }
+    pageData.demoCredentials = extractDemoCredentials(finalHtml);
     pageData.fetched = true;
 
     pageAnalysis = `
@@ -564,6 +567,7 @@ ACTUAL PAGE ANALYSIS for ${targetUrl}${pageData.rendered ? ' (read from the page
 - Buttons found: ${pageData.buttons.join(', ') || 'none detected'}
 - Key links: ${pageData.links.join(', ') || 'none detected'}
 - Forms: ${pageData.forms.join(', ') || 'none detected'}
+- Demo credentials the page itself publishes (heuristic extraction, verify against the page): ${pageData.demoCredentials ? `usernames ${pageData.demoCredentials.usernames.join(', ')}; password ${pageData.demoCredentials.password}` : 'none published'}
 <<<END PAGE DATA>>>
 
 USE THESE REAL SELECTORS in your page objects. If specific selectors aren't available, use defensive checks like page.title() or page.url.`;

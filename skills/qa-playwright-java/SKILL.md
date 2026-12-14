@@ -52,6 +52,6 @@ CRITICAL RULES for Java:
 - Browser selection via System.getenv; default chromium.
 - Use the REAL selectors from the page analysis above
 - For isLoaded(): check page.title() contains expected text, or page.url() contains expected path, or page.locator(...).count() > 0
-- Do NOT assume credentials; do NOT interact with cookie banners or modals
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or modals
 - Keep tests SIMPLE; prefer data-testid, aria-label, or CSS selectors
 - Every test class needs a static Playwright+Browser created in @BeforeAll and closed in @AfterAll. Use try-with-resources only inside helpers; static fields + @AfterAll is the correct pattern here.

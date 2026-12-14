@@ -50,7 +50,7 @@ CRITICAL RULES for C#:
 - Base URL for tests: "{{targetUrl}}"
 - Use the REAL selectors from the page analysis above
 - For IsLoaded(): check await page.TitleAsync() or page.Url contains expected text, or await locator.CountAsync() > 0
-- Do NOT assume credentials; do NOT interact with cookie banners or modals
+- Do NOT invent credentials. Write a login test ONLY when the page analysis above lists demo credentials the page itself publishes; use exactly those, defined once in a single constant or test-data helper that an environment variable can override. Otherwise skip login. Do NOT interact with cookie banners or modals
 - Keep tests SIMPLE: verify page loads, title, key navigation
 - Use await locator.First when multiple matches possible; prefer data-testid, aria-label, or CSS selectors
 - Browser selection: Environment.GetEnvironmentVariable("BROWSER") ?? "chromium"

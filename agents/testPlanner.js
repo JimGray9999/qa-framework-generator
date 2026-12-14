@@ -20,6 +20,7 @@ Rules:
 - 4 to 6 scenarios, ordered by priority. Prefer a mix: smoke, functional, negative, navigation.
 - Only plan what is verifiable from the page analysis and the repository analysis above (when present, the repository analysis is the better guide to pages, forms and flows). Do not assume features, credentials, or elements that were not detected.
 - Do not plan interaction with cookie banners or modals.
+- Plan a login scenario only when the page analysis lists demo credentials that the page itself publishes; never invent credentials.
 - Each scenario must be automatable in a single short test with clear assertions.
 
 JSON format:
