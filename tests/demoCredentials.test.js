@@ -27,7 +27,7 @@ test("a username list without a password is ignored", () => {
 });
 
 test("a password with characters that are unsafe in string literals is rejected", () => {
-  for (const pw of [`pa'ss`, 'pa"ss', "pa$ss", "pa\\ss", "pa`ss", "pa{ss}"]) {
+  for (const pw of [`pa'ss`, 'pa"ss', "pa$ss", "pa\\ss", "pa`ss", "pa{ss}", "pa&ss", "pa*ss", "pa#ss", "pa%ss"]) {
     assert.equal(extractDemoCredentials(`<p>Demo users: alice_user</p><p>Password: ${pw}</p>`), null, pw);
   }
 });
@@ -59,4 +59,10 @@ test("a hostile page cannot make it slow", () => {
 test("non-string input is handled", () => {
   assert.equal(extractDemoCredentials(undefined), null);
   assert.equal(extractDemoCredentials(null), null);
+});
+
+test("a single plain English word is not accepted as a username", () => {
+  assert.equal(extractDemoCredentials("<p>Demo users: please</p><p>Password: secret_sauce</p>"), null);
+  assert.ok(extractDemoCredentials("<p>Demo users: standard_user</p><p>Password: secret_sauce</p>"));
+  assert.ok(extractDemoCredentials("<p>Demo users: alice bob</p><p>Password: secret_sauce</p>"));
 });

@@ -78,3 +78,13 @@ test("sub-requests the guard rejects are never sent", needsBrowser, async () => 
     assert.equal(hits, 0, "the internal server was never contacted");
   } finally { app.server.close(); secret.server.close(); }
 });
+
+test("a burst of renders is bounded: extra requests skip rendering instead of queueing", async () => {
+  let launches = 0;
+  const fake = { launch: async () => { launches++; await new Promise((r) => setTimeout(r, 80)); throw new Error("stop"); } };
+  const results = await Promise.all(
+    Array.from({ length: 8 }, () => renderPage("http://example.test/", { assertSafe: async () => {}, chromium: fake, log: quiet }))
+  );
+  assert.ok(results.every((r) => r === null));
+  assert.equal(launches, 3, "one running + two waiting; the other five never launched a browser");
+});

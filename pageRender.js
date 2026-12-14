@@ -32,13 +32,20 @@ export async function loadChromium() {
 }
 
 let queue = Promise.resolve();
+let pending = 0; // renders running or waiting
+const MAX_PENDING = 3; // one running + two waiting: a burst waits at most ~3 deadlines, the rest skip rendering
 
 // Returns the rendered HTML (capped), or null when rendering is unavailable or failed.
 // `assertSafe(url)` must throw for URLs that may not be requested.
 export function renderPage(url, { assertSafe, chromium, timeoutMs = 15_000, log = console.log } = {}) {
+  if (pending >= MAX_PENDING) {
+    log("Page rendering skipped: too many renders already waiting.");
+    return Promise.resolve(null);
+  }
+  pending++;
   const run = queue.then(() => doRender(url, { assertSafe, chromium, timeoutMs, log }));
   queue = run.catch(() => {});
-  return run;
+  return run.finally(() => { pending--; });
 }
 
 async function doRender(url, { assertSafe, chromium, timeoutMs, log }) {

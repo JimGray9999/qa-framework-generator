@@ -553,7 +553,7 @@ async function analyzePage(targetUrl) {
       if (renderedHtml) {
         finalHtml = renderedHtml.slice(0, 120_000);
         extract(finalHtml);
-        pageData.rendered = true;
+        pageData.rendered = !!(pageData.inputs.length || pageData.buttons.length || pageData.forms.length || pageData.links.length);
       }
     }
     pageData.demoCredentials = extractDemoCredentials(finalHtml);

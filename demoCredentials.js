@@ -12,7 +12,7 @@
 const MAX_USERS = 8;
 const INTRO = /\b(?:accepted|demo|test|sample|example|valid|available)\s+(?:user\s*names?|logins?|credentials|accounts?|users)\b[^:]{0,40}:/i;
 const USER_TOKEN = /^[A-Za-z0-9_.@+-]{2,40}$/;
-const PASSWORD_PHRASE = /\bpass(?:word)?s?\b[^:]{0,40}:\s*([A-Za-z0-9_.@+!#%&*=-]{2,40})(?![^\s])/i;
+const PASSWORD_PHRASE = /\bpass(?:word)?s?\b[^:]{0,40}:\s*([A-Za-z0-9_.@+!=-]{2,40})(?![^\s])/i;
 
 export function extractDemoCredentials(html) {
   // Bounded tag stripping: a tag longer than 300 characters is left as text rather than scanned.
@@ -36,6 +36,7 @@ export function extractDemoCredentials(html) {
     if (!USER_TOKEN.test(raw) || usernames.length >= MAX_USERS) break;
     if (!usernames.includes(raw)) usernames.push(raw);
   }
-  if (!usernames.length) return null;
+  // Plain English words after the phrase are not usernames: need two names, or one that looks like an account id.
+  if (usernames.length < 2 && !usernames.some((u) => /[_.@\d-]/.test(u))) return null;
   return { usernames, password: pw[1] };
 }

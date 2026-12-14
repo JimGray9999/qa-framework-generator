@@ -109,7 +109,9 @@ Text from a live page is attacker-controlled too, so the manual and agent paths 
   embed it inside string literals in several languages and `URL.toString()` keeps e.g. apostrophes in paths.
 - **Rendered pages** (`pageRender.js`): a client-side app (e.g. Sauce Demo) serves an empty shell, so the plain fetch finds no
   inputs or buttons. When the static pass finds nothing interactive, the page is rendered in headless Chromium and the same bounded
-  extraction runs on the resulting DOM (`pageData.rendered`). Optional: Playwright is loaded on demand and is NOT in `package.json`
+  extraction runs on the resulting DOM (`pageData.rendered`, set only when the render found something). **Once Playwright is installed this is ON by
+  default (`QAFG_RENDER_PAGES=auto`): the server will browse user-supplied URLs; set `QAFG_RENDER_PAGES=off` to disable.** At most one render
+  runs and two wait; further requests skip rendering. Optional: Playwright is loaded on demand and is NOT in `package.json`
   (the lockfile must stay in sync); install with `npm install --no-save playwright && npx playwright install chromium`. Without it,
   or with `QAFG_RENDER_PAGES=off`, the static result is kept. The browser is hostile-page exposure on the server, so: every request
   it makes goes through `assertSafeUrl` (unsafe ones are aborted), images/media/fonts and service workers are blocked, each render uses
