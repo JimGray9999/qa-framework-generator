@@ -426,6 +426,7 @@ function getLanguagePrompt(language, targetUrl) {
       rules: `CRITICAL RULES for JavaScript:
 - Use @playwright/test ONLY (not raw playwright, not Jest/Mocha). Tests use: import { test, expect } from '@playwright/test'
 - Use ES modules (package.json has "type":"module"). All imports use import/export, not require.
+- Relative imports MUST include the .js extension (e.g. import { LoginPage } from '../pages/login_page.js'); native ES modules do not resolve extensionless paths.
 - Page object constructors take ONE argument: (page). Do NOT pass baseURL to constructors — Playwright's config handles it, tests use relative paths like page.goto('/').
 - Tests MUST use async functions: test('name', async ({ page }) => { ... })
 - Use await on every Playwright call
