@@ -1,0 +1,11 @@
+{
+  "name": "qa-framework-generator",
+  "owner": { "name": "Jim Gray" },
+  "plugins": [
+    {
+      "name": "qa-framework-generator",
+      "source": "./",
+      "description": "Generate a Playwright test automation framework for a target website."
+    }
+  ]
+}

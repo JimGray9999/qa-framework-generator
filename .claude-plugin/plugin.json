@@ -1,0 +1,9 @@
+{
+  "name": "qa-framework-generator",
+  "version": "0.1.0",
+  "description": "Generate a Playwright test automation framework (page objects, tests, README) for a target website, grounded in the site's real selectors.",
+  "author": { "name": "Jim Gray" },
+  "repository": "https://github.com/JimGray9999/qa-framework-generator",
+  "license": "MIT",
+  "keywords": ["qa", "testing", "playwright", "automation", "page-object"]
+}

@@ -172,6 +172,7 @@ qa-framework-generator/
 | `PORT` | Server port (default: 3001) | No |
 | `NODE_ENV` | Environment (production/development) | No |
 | `QAFG_ALLOWED_ORIGIN` | Optional extra origin to allow through CORS (default includes http://localhost:5173 and http://localhost:3001) | No |
+| `QAFG_RENDER_PAGES` | `auto` (default) or `off`. When Playwright is installed (`npm install --no-save playwright && npx playwright install chromium`), pages that serve an empty JavaScript shell are rendered in headless Chromium to find real selectors. This means the server browses the URLs users submit; set `off` to disable. | No |
 
 ## Roadmap
 

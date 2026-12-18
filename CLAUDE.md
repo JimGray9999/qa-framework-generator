@@ -44,7 +44,8 @@ Key implementation details:
 Generation prompts are being migrated from `getLanguagePrompt()` in `server.js` to
 skills under `skills/<name>/SKILL.md`. `skills.js` loads a language skill (`## Files`
 and `## Rules` sections, `{{targetUrl}}` placeholder) and appends `skills/qa-conventions`.
-Python (`qa-playwright-python`) is migrated; other languages fall back to the inline prompt.
+All five languages have a skill (`qa-playwright-python|csharp|java|javascript|typescript`); the inline prompt stays as the fallback
+if a `SKILL.md` is missing or malformed. `SKILL.md` files may use CRLF (Windows checkouts); `parseSkill` normalises it.
 Enable via the Settings checkbox (`useSkills` in the `/api/generate` body) or `QAFG_USE_SKILLS=true`.
 The response includes `promptSource` so runs can be compared.
 
@@ -106,6 +107,23 @@ Text from a live page is attacker-controlled too, so the manual and agent paths 
   http(s) URL without credentials, canonicalised before it reaches a prompt or generated code. The canonical URL is also
   literal-safe (`literalSafeUrl`): `'`, `"`, backtick, `\`, `$`, `|`, `^`, `{`, `}`, `<`, `>` are percent-encoded, because the prompts
   embed it inside string literals in several languages and `URL.toString()` keeps e.g. apostrophes in paths.
+- **Rendered pages** (`pageRender.js`): a client-side app (e.g. Sauce Demo) serves an empty shell, so the plain fetch finds no
+  inputs or buttons. When the static pass finds nothing interactive, the page is rendered in headless Chromium and the same bounded
+  extraction runs on the resulting DOM (`pageData.rendered`, set only when the render found something). **Once Playwright is installed this is ON by
+  default (`QAFG_RENDER_PAGES=auto`): the server will browse user-supplied URLs; set `QAFG_RENDER_PAGES=off` to disable.** At most one render
+  runs and two wait; further requests skip rendering. Optional: Playwright is loaded on demand and is NOT in `package.json`
+  (the lockfile must stay in sync); install with `npm install --no-save playwright && npx playwright install chromium`. Without it,
+  or with `QAFG_RENDER_PAGES=off`, the static result is kept. The browser is hostile-page exposure on the server, so: every request
+  it makes goes through `assertSafeUrl` (unsafe ones are aborted), images/media/fonts and service workers are blocked, each render uses
+  a throw-away context under one 15 s deadline, and only one render runs at a time. Gaps: DNS rebinding (the guard resolves separately
+  from the browser) and WebSockets are not covered. Tested against a local client-rendered fixture with real Chromium; not yet
+  exercised through `/api/generate` or against a real site.
+- **Published demo credentials** (`demoCredentials.js`): sites like Sauce Demo print their own test logins ("Accepted usernames are: ...",
+  "Password for all users: ..."). This is a deliberate, narrow exception to credential redaction. The extractor needs an explicit
+  accepted/demo/test/sample phrase AND a later "password ... :" phrase, takes at most 8 username tokens from `[A-Za-z0-9_.@+-]`, and a
+  password only from characters that are safe inside a string literal in every generated language; nothing else from the page passes.
+  It is heuristic (labelled so in the prompt) and can take a few plain words after the phrase as usernames. The credentials are for the
+  site under test only. Tested on Sauce Demo style markup and hostile inputs; not yet run end to end through a model.
 - **Model output and file destinations** (`agents/generated.js`): ONE resolver (`resolveGeneratedPath`) decides where a file goes, and
   validation, `/api/generate`, the Engineer, `/api/run-tests` staging and `/api/download-zip` export all use it (it used to be three
   different formulas). `name` may carry a directory; if it repeats or extends `path` (by whole segments) it wins, else it is appended.
@@ -207,7 +225,9 @@ These rules apply to all AI-generated framework output (encoded in the prompts i
 6. **Fetch and analyze actual HTML** before generating selectors for any custom URL.
 7. **Always include a README.md** tailored to language + framework with prerequisites, install commands, run command, browser/headed toggle, and project tree.
 8. **Defensive selectors and `is_loaded()` checks** — prefer `data-testid` / `aria-label` / CSS; use `page.title()` / `page.url` / `.count() > 0` rather than assuming specific elements.
-9. **No credentials, no modal/cookie-banner interaction** — those are unpredictable and break tests.
+9. **Never invent credentials; no modal/cookie-banner interaction.** A login test is written only when the page analysis lists demo
+   credentials the page itself publishes (`demoCredentials.js`), defined once in a constant that an environment variable can override.
+   Otherwise login is skipped. Modals and banners are unpredictable and break tests.
 
 ---
 
