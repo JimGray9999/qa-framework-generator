@@ -4,6 +4,16 @@ An AI-powered web application that generates complete test automation frameworks
 
 ![AI-Powered](https://img.shields.io/badge/AI-Powered-purple) ![Docker](https://img.shields.io/badge/Docker-Ready-blue) ![License](https://img.shields.io/badge/License-MIT-green)
 
+## Screenshots
+
+![Agent pipeline showing a drafted test plan awaiting approval](./screenshots/agent-pipeline.png)
+
+*Describe what to test, and the agents draft a plan for you to edit and approve before any code is written.*
+
+![File explorer showing a generated page object](./screenshots/code-viewer.png)
+
+*Browse the generated framework, here a Python and Playwright page object for a public demo login page.*
+
 ## Features
 
 - **AI-Powered Generation**: Uses Claude AI to analyze websites and generate comprehensive test frameworks
