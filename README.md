@@ -14,6 +14,10 @@ An AI-powered web application that generates complete test automation frameworks
 
 *Browse the generated framework, here a Python and Playwright page object for a public demo login page.*
 
+![Test report with five passing tests](./screenshots/test-report.png)
+
+*Run the generated tests and read the results in the app.*
+
 ## Features
 
 - **AI-Powered Generation**: Uses Claude AI to analyze websites and generate comprehensive test frameworks
