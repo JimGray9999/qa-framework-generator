@@ -4,40 +4,6 @@ An AI-powered web application that generates complete test automation frameworks
 
 ![AI-Powered](https://img.shields.io/badge/AI-Powered-purple) ![Docker](https://img.shields.io/badge/Docker-Ready-blue) ![License](https://img.shields.io/badge/License-MIT-green)
 
-## Demo
-
-<!-- Replace VIDEO_ID with your actual video asset ID after uploading -->
-<!-- To add video: drag and drop MP4 into GitHub issue/PR, copy the URL, paste here -->
-
-https://github.com/user-attachments/assets/VIDEO_ID_HERE
-
-> *Click to watch the full demo (90 seconds)*
-
-## Screenshots
-
-### Full Application View
-<!-- Replace with actual screenshot -->
-![Full App](./screenshots/full-app.png)
-
-*Three-panel layout: Configuration, IDE-style code viewer, and test report*
-
-### Generated Code with IDE Viewer
-![Code Viewer](./screenshots/code-viewer.png)
-
-*Browse generated files with folder structure, line numbers, and syntax highlighting*
-
-### Live Test Report
-![Test Report](./screenshots/test-report.png)
-
-*Allure-style test report with pass/fail metrics and expandable error details*
-
-### Browser & Headed Mode Options
-![Config Options](./screenshots/config-options.png)
-
-*Choose your browser (Chromium, Firefox, WebKit) and toggle headed mode to watch tests run*
-
----
-
 ## Features
 
 - **AI-Powered Generation**: Uses Claude AI to analyze websites and generate comprehensive test frameworks
