@@ -6,6 +6,8 @@ import { resolveClaudeBin, spawnClaude } from "./claudeBin.js";
 import { isolatedClaudeSpec } from "./claudeIsolation.js";
 import { envInt, MAX_TIMER_MS } from "./config.js";
 import { killTree, markOwnGroup } from "./processScope.js";
+import { isHosted } from "./hosted.js";
+import { createConcurrencyGate } from "./middleware/concurrencyGate.js";
 
 // Errors the user can act on (missing key, CLI not installed) are safe to show verbatim.
 function exposed(message) {
@@ -27,23 +29,43 @@ CRITICAL RULES FOR VALID JSON:
 
 Your entire response must be a single valid JSON object, nothing else.`;
 
+const API_TIMEOUT_MS = 300_000;
+
+// Provider failures the user can fix get a clear message; the provider's own text stays out of it.
+function providerError(label, status) {
+  if (status === 401 || status === 403) return exposed(`${label} rejected the API key. Check it in Settings.`);
+  if (status === 429) return exposed(`${label} says this key is over its rate limit or out of credit. Try again later or check your account.`);
+  return null;
+}
+
 async function callAnthropicAPI({ apiKey, userPrompt, system = SYSTEM_PROMPT }) {
   const key = apiKey || process.env.ANTHROPIC_API_KEY;
   if (!key) throw exposed("No Anthropic API key provided. Enter one in Settings or choose a different provider.");
-  const client = new Anthropic({ apiKey: key });
-  const message = await client.messages.create({
-    model: "claude-sonnet-4-20250514",
-    max_tokens: 8000,
-    system,
-    messages: [{ role: "user", content: userPrompt }]
-  });
-  return message.content[0].text;
+  // Hosted: use the visitor's key alone, never a token from the server's environment.
+  const client = new Anthropic({ apiKey: key, timeout: API_TIMEOUT_MS, maxRetries: 1, ...(isHosted() ? { authToken: null } : {}) });
+  let message;
+  try {
+    // Streamed because the output can be long; max_tokens includes the model's thinking.
+    message = await client.messages.stream({
+      model: process.env.QAFG_ANTHROPIC_MODEL || "claude-sonnet-5-6",
+      max_tokens: 32000,
+      system,
+      messages: [{ role: "user", content: userPrompt }]
+    }).finalMessage();
+  } catch (error) {
+    throw providerError("Anthropic", error?.status) || error;
+  }
+  if (message.stop_reason === "refusal") throw exposed("The model declined this request.");
+  if (message.stop_reason === "max_tokens") throw exposed("The model's answer was too long and got cut off. Try again, or ask for fewer tests.");
+  // The first block can be a thinking block, so pick out the text.
+  return message.content.filter((block) => block.type === "text").map((block) => block.text).join("");
 }
 
 async function callOpenAICompatible({ apiKey, userPrompt, model, url, providerLabel, system = SYSTEM_PROMPT }) {
   if (!apiKey) throw exposed(`No ${providerLabel} API key provided. Enter one in Settings or choose a different provider.`);
   const response = await fetch(url, {
     method: "POST",
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
     headers: {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${apiKey}`
@@ -59,7 +81,7 @@ async function callOpenAICompatible({ apiKey, userPrompt, model, url, providerLa
   });
   if (!response.ok) {
     const err = await response.text();
-    throw new Error(`${providerLabel} API error ${response.status}: ${err}`);
+    throw providerError(providerLabel, response.status) || new Error(`${providerLabel} API error ${response.status}: ${err}`);
   }
   const data = await response.json();
   return data.choices?.[0]?.message?.content || "";
@@ -173,7 +195,33 @@ async function callClaudeLocal({ userPrompt, system = SYSTEM_PROMPT, isolated = 
 
 // `isolated` marks a prompt that contains untrusted content (repository source). Only the
 // local Claude CLI needs special handling; the API providers are tool-free by construction.
-export async function generateWithProvider({ provider, apiKey, userPrompt, model, system, isolated = false }) {
+export async function generateWithProvider(args) {
+  if (!isHosted()) return callProvider(args);
+  checkHostedRequest(args);
+  hostedGate ??= createConcurrencyGate(envInt("QAFG_MAX_CONCURRENT_GENERATIONS", 8));
+  const release = hostedGate.tryAcquire();
+  if (!release) throw exposed("The site is busy right now. Try again in a minute.");
+  try {
+    return await callProvider(args);
+  } finally {
+    release();
+  }
+}
+
+// Public site: only API providers, only with the visitor's own key. Without this check the calls below
+// would fall back to keys in the server's environment, or to the operator's Claude login.
+const HOSTED_PROVIDERS = new Set(["anthropic-api", "openai", "grok", "perplexity"]);
+let hostedGate = null;
+export function checkHostedRequest({ provider, apiKey }) {
+  if (!HOSTED_PROVIDERS.has(String(provider || "anthropic-api").toLowerCase())) {
+    throw exposed("That AI provider is not available on this site. Choose another one in Settings.");
+  }
+  if (typeof apiKey !== "string" || !/^[\x21-\x7e]{8,512}$/.test(apiKey)) {
+    throw exposed("This site needs your own API key. Add it in Settings.");
+  }
+}
+
+async function callProvider({ provider, apiKey, userPrompt, model, system, isolated = false }) {
   switch ((provider || "anthropic-api").toLowerCase()) {
     case "claude-local":
       return await callClaudeLocal({ userPrompt, system, isolated });
@@ -228,6 +276,15 @@ async function claudeAvailable(probe) {
 
 // `probe` can be replaced in tests.
 export async function detectProviders({ probe = probeClaude } = {}) {
+  if (isHosted()) {
+    const needsKey = (label) => ({ available: true, requiresKey: true, hasEnvKey: false, label });
+    return {
+      "anthropic-api": needsKey("Anthropic API (Claude)"),
+      "openai": needsKey("OpenAI (ChatGPT)"),
+      "grok": needsKey("Grok (xAI)"),
+      "perplexity": needsKey("Perplexity"),
+    };
+  }
   const claudeLocal = await claudeAvailable(probe);
   return {
     "claude-local": { available: claudeLocal, requiresKey: false, label: "Claude (Local CLI)" },

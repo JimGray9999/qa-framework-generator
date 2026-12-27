@@ -10,7 +10,7 @@ import dotenv from "dotenv";
 import archiver from "archiver";
 import { renderPage, renderingEnabled } from "./pageRender.js";
 import { extractDemoCredentials } from "./demoCredentials.js";
-import { generateWithProvider, detectProviders } from "./providers.js";
+import { generateWithProvider, detectProviders, checkHostedRequest } from "./providers.js";
 import { loadLanguageSkill } from "./skills.js";
 import { rateLimit } from "./middleware/rateLimit.js";
 import { envInt, MAX_TIMER_MS } from "./config.js";
@@ -23,6 +23,8 @@ import { redact } from "./repo/digest.js";
 import { debugLog } from "./debug.js";
 import { sandboxMode, sandboxLimits, checkSandboxReady, runPhase, SANDBOX_PHASE_TIMEOUT_MS, validateRequirements, findLocalTarget, readBoundedJson, capReport } from "./sandbox.js";
 import { securityHeaders } from "./middleware/securityHeaders.js";
+import { hostedConfig } from "./hosted.js";
+import { fetchPageSafely } from "./safeFetch.js";
 import { runIntake } from "./agents/intake.js";
 import { runTestPlanner } from "./agents/testPlanner.js";
 import { runArchitect, validateArchitecture } from "./agents/architect.js";
@@ -41,8 +43,14 @@ dotenv.config({ path: join(__dirname, '.env') });
 debugLog("Anthropic API key:", process.env.ANTHROPIC_API_KEY ? "✓ loaded from env" : "not set (optional)");
 debugLog("OpenAI API key:", process.env.OPENAI_API_KEY ? "✓ loaded from env" : "not set (optional)");
 
+// Public-website mode (hosted.js). Throws on an incomplete setup, so the server does not start.
+const { hosted: HOSTED, publicOrigin: PUBLIC_ORIGIN, trustProxy: TRUST_PROXY } = hostedConfig();
+const SERVE_FRONTEND = HOSTED || process.env.NODE_ENV === 'production';
+
 const app = express();
-app.use(securityHeaders());
+if (HOSTED) app.set('env', 'production'); // error pages without stack traces, whatever NODE_ENV says
+if (TRUST_PROXY) app.set('trust proxy', TRUST_PROXY); // so the rate limiters see the visitor's address
+app.use(securityHeaders({ hosted: HOSTED }));
 
 // Express matches routes case-insensitively by default, which would let `/API/...`
 // reach a route while the auth check below only looked at lowercase `/api/`.
@@ -61,7 +69,7 @@ const DEV_ORIGINS = [
   'http://127.0.0.1:3001'
 ];
 const EXTRA_ORIGIN = process.env.QAFG_ALLOWED_ORIGIN;
-const ALLOWED_ORIGINS = EXTRA_ORIGIN ? [...DEV_ORIGINS, EXTRA_ORIGIN] : DEV_ORIGINS;
+const ALLOWED_ORIGINS = HOSTED ? [PUBLIC_ORIGIN] : EXTRA_ORIGIN ? [...DEV_ORIGINS, EXTRA_ORIGIN] : DEV_ORIGINS;
 app.use(cors({
   origin: (origin, cb) => {
     // Same-origin (no Origin header, e.g. curl from localhost) is allowed.
@@ -77,7 +85,7 @@ app.use(express.json({ limit: '10mb' }));
 // The Vite dev server injects this into the frontend via `import.meta.env.VITE_QAFG_TOKEN`
 // (see the dev:all npm script). The token is required on every /api/* call.
 const AUTH_TOKEN = process.env.QAFG_TOKEN || randomBytes(24).toString('hex');
-if (!process.env.QAFG_TOKEN) {
+if (!process.env.QAFG_TOKEN && !HOSTED) {
   // Surface the generated token so the dev script can pick it up.
   console.log(`[auth] generated session token: ${AUTH_TOKEN}`);
 }
@@ -85,6 +93,8 @@ if (!process.env.QAFG_TOKEN) {
 // Routes that do not require a bearer token. `/api/session` hands the token to
 // the frontend on initial load — this is safe because CORS already restricts
 // which browser origins can read the response.
+// In hosted mode the token is therefore NOT a login: any visitor can get one. What protects a public
+// site is that there is nothing valuable behind it (no server keys, no code execution) plus rate limits.
 const PUBLIC_ROUTES = new Set(['/api/health', '/api/session']);
 
 app.use((req, res, next) => {
@@ -106,8 +116,16 @@ const requireAuth = (req, res, next) =>
   req.authenticated ? next() : res.status(401).json({ error: 'Unauthorized' });
 
 app.get('/api/session', (req, res) => {
-  res.json({ token: AUTH_TOKEN });
+  res.json({ token: AUTH_TOKEN, hosted: HOSTED });
 });
+
+// A public site never executes generated code. Refused here, ahead of the limiter and the route.
+if (HOSTED) {
+  app.use('/api/run-tests', (req, res) => {
+    res.status(403).json({ error: 'This site does not run tests. Download the ZIP and run them on your computer (see its README).' });
+  });
+  app.use('/api/download-zip', requireAuth, rateLimit({ max: 20, message: 'Too many downloads. Wait a moment and try again.' }));
+}
 
 // --- Rate limiting -------------------------------------------------------------
 // Registered after the auth middleware so unauthenticated requests never consume a
@@ -120,6 +138,21 @@ app.use('/api/generate', requireAuth, rateLimit({
   message: 'Too many generate requests. Wait a moment and try again.',
 }));
 
+// Hosted: a request without a usable key is refused before the server fetches a page or accepts an upload.
+const requireVisitorKey = (req, res, next) => {
+  if (!HOSTED) return next();
+  const fromHeaders = req.path.endsWith('/repo/zip'); // the upload's body is the file itself
+  try {
+    checkHostedRequest(fromHeaders
+      ? { provider: req.get('x-qafg-provider'), apiKey: req.get('x-qafg-api-key') }
+      : { provider: req.body?.provider, apiKey: req.body?.apiKey });
+  } catch (error) {
+    return res.status(400).json({ error: error.expose ? error.message : 'Invalid request.' });
+  }
+  next();
+};
+app.use('/api/generate', requireVisitorKey);
+
 app.use('/api/run-tests', requireAuth, rateLimit({
   windowMs: envInt('QAFG_RUNTESTS_RATE_WINDOW_MS', 60000, { max: MAX_TIMER_MS }),
   max: envInt('QAFG_RUNTESTS_RATE_MAX', 5),
@@ -127,7 +160,7 @@ app.use('/api/run-tests', requireAuth, rateLimit({
 }));
 
 // Serve static frontend files in production
-if (process.env.NODE_ENV === 'production') {
+if (SERVE_FRONTEND) {
   app.use(express.static(join(__dirname, 'dist')));
 }
 
@@ -149,82 +182,6 @@ function runWithTimeout(proc, timeoutMs = TEST_TIMEOUT_MS) {
     proc.on('close', (code) => { if (timedOut) return; clearTimeout(timer); resolve(code); });
     proc.on('error', (err) => { clearTimeout(timer); reject(err); });
   });
-}
-
-// --- Security: SSRF guard -----------------------------------------------------
-// Reject targetUrl values that could reach internal infrastructure.
-import { lookup } from "dns/promises";
-
-const PRIVATE_RANGES = [
-  /^127\./,                        // loopback
-  /^10\./,                         // RFC 1918
-  /^172\.(1[6-9]|2\d|3[01])\./,   // RFC 1918
-  /^192\.168\./,                   // RFC 1918
-  /^169\.254\./,                   // link-local / AWS IMDS
-  /^::1$/,                         // IPv6 loopback
-  /^fc|^fd/,                       // IPv6 ULA
-  /^0\./,                          // this-network
-];
-
-async function assertSafeUrl(raw) {
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error('Invalid URL');
-  }
-  if (!['http:', 'https:'].includes(url.protocol)) {
-    throw new Error('Only http:// and https:// URLs are allowed');
-  }
-  const hostname = url.hostname;
-  // Block bare IP literals
-  if (/^[\d.]+$/.test(hostname) || hostname.includes(':')) {
-    if (PRIVATE_RANGES.some(r => r.test(hostname))) {
-      throw new Error('Requests to private/internal IP addresses are not allowed');
-    }
-  } else {
-    // Resolve hostname and check the resulting IPs
-    let addrs;
-    try {
-      addrs = await lookup(hostname, { all: true });
-    } catch {
-      throw new Error(`Could not resolve hostname: ${hostname}`);
-    }
-    for (const { address } of addrs) {
-      if (PRIVATE_RANGES.some(r => r.test(address))) {
-        throw new Error(`Hostname ${hostname} resolves to a private/internal address`);
-      }
-    }
-  }
-}
-
-async function fetchPageSafely(targetUrl) {
-  await assertSafeUrl(targetUrl);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const res = await fetch(targetUrl, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QAFrameworkGenerator/1.0)' }
-    });
-    // Cap response to 200 KB to prevent ReDoS on giant HTML
-    const reader = res.body.getReader();
-    const chunks = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > 200_000) { reader.cancel(); break; }
-      chunks.push(value);
-    }
-    const buf = new Uint8Array(total > 200_000 ? 200_000 : total);
-    let offset = 0;
-    for (const c of chunks) { buf.set(c, offset); offset += c.length; }
-    return new TextDecoder().decode(buf);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // --- Security: static scan of AI-generated files ----------------------------
@@ -549,7 +506,7 @@ async function analyzePage(targetUrl) {
     // (or with QAFG_RENDER_PAGES=off) the static result is kept.
     const nothingFound = !(pageData.inputs.length || pageData.buttons.length || pageData.forms.length || pageData.links.length);
     if (nothingFound && renderingEnabled()) {
-      const renderedHtml = await renderPage(targetUrl, { assertSafe: assertSafeUrl });
+      const renderedHtml = await renderPage(targetUrl);
       if (renderedHtml) {
         finalHtml = renderedHtml.slice(0, 120_000);
         extract(finalHtml);
@@ -577,6 +534,9 @@ USE THESE REAL SELECTORS in your page objects. If specific selectors aren't avai
   }
 
   const value = { pageData, pageAnalysis };
+  // Bounded: drop the oldest entry (Maps keep insertion order).
+  analysisCache.delete(targetUrl);
+  if (analysisCache.size >= 200) analysisCache.delete(analysisCache.keys().next().value);
   analysisCache.set(targetUrl, { at: Date.now(), value });
   return value;
 }
@@ -677,6 +637,7 @@ app.use('/api/agents', requireAuth, rateLimit({
   max: envInt('QAFG_AGENT_RATE_MAX', 15),
   message: 'Too many agent requests. Wait a moment and try again.',
 }));
+app.use('/api/agents', requireVisitorKey);
 
 // `untrusted: true` marks calls whose prompt contains source-derived (attacker-influenced)
 // content: the repository routes and every agent that consumes the repository analysis.
@@ -706,7 +667,7 @@ function agentRoute(handler) {
 // archive is read in memory only (see repo/zipReader.js); the result (`repoContext`) is
 // small, validated JSON that the client passes back to the later agents, like every other
 // artifact in this stateless pipeline.
-const MAX_REPO_ZIP_BYTES = envInt('QAFG_MAX_REPO_ZIP_BYTES', 25 * 1024 * 1024);
+const MAX_REPO_ZIP_BYTES = envInt('QAFG_MAX_REPO_ZIP_BYTES', (HOSTED ? 10 : 25) * 1024 * 1024);
 
 app.post('/api/agents/repo/github', agentRoute(async (body) => {
   const ref = parseGitHubUrl(body.url);
@@ -1839,7 +1800,7 @@ app.get("/api/health", (req, res) => {
 });
 
 // Serve frontend for all other routes in production
-if (process.env.NODE_ENV === 'production') {
+if (SERVE_FRONTEND) {
   app.get('*', (req, res) => {
     res.sendFile(join(__dirname, 'dist', 'index.html'));
   });
@@ -1850,6 +1811,8 @@ const PORT = process.env.PORT || 3001;
 // Set QAFG_HOST=0.0.0.0 (or a specific interface) to override — only do this
 // when you've fronted the app with auth + TLS and understand the RCE surface.
 const HOST = process.env.QAFG_HOST || '127.0.0.1';
-app.listen(PORT, HOST, () => {
-  console.log(`Server running on http://${HOST}:${PORT}`);
+const server = app.listen(PORT, HOST, () => {
+  console.log(`Server running on http://${HOST}:${PORT}${HOSTED ? ` (hosted mode, public address ${PUBLIC_ORIGIN})` : ''}`);
 });
+// Hosting platforms stop a container with SIGTERM, which node ignores when it is process 1.
+if (HOSTED) process.on('SIGTERM', () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 10_000).unref(); });

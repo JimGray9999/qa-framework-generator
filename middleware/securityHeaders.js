@@ -15,9 +15,13 @@ export const CSP = [
   "frame-ancestors 'none'",
 ].join('; ');
 
-export function securityHeaders() {
+// On a public site the page talks only to its own origin, over https.
+const HOSTED_CSP = CSP.replace(/connect-src [^;]+/, "connect-src 'self'");
+
+export function securityHeaders({ hosted = false } = {}) {
   return (req, res, next) => {
-    res.setHeader('Content-Security-Policy', CSP);
+    res.setHeader('Content-Security-Policy', hosted ? HOSTED_CSP : CSP);
+    if (hosted) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');

@@ -2,25 +2,43 @@
 // inputs and buttons that a plain HTTP fetch never sees.
 //
 // Security (a hostile page runs JavaScript on the server here):
-// - every request the browser makes is checked with the same SSRF guard as the plain fetch
-//   (redirects, scripts, XHR, iframes), and anything unsafe is aborted;
+// - all browser traffic goes through safeProxy.js, which resolves, checks and connects in one step, so
+//   redirects, sub-requests, WebSockets and DNS rebinding cannot reach an internal address; WebRTC and
+//   QUIC, which could bypass a proxy, are switched off;
 // - images, media and fonts are never loaded; service workers and downloads are blocked;
-// - a fresh, throw-away browser context per render, closed in `finally`, under one deadline;
+// - the browser process gets none of the server's environment (API keys);
+// - hosted mode keeps Chromium's own sandbox on (see chromiumSandbox below);
+// - a fresh, throw-away browser per render, closed in `finally`, under one deadline;
 // - one render at a time, so a burst of requests cannot start many browsers.
-// Limits: the guard resolves DNS itself, so a rebinding host could still differ from what the
-// browser resolves (the same gap as the plain fetch); WebSocket connections are not intercepted.
 //
 // Playwright is an OPTIONAL dependency: it is loaded on demand, and without it (or without a
 // browser) the caller keeps the static analysis. Install with:
 //   npm install --no-save playwright && npx playwright install chromium
 
+import { isHosted } from "./hosted.js";
+import { resolveSafe } from "./safeFetch.js";
+import { startSafeProxy } from "./safeProxy.js";
+
 const MAX_HTML = 200_000;
 const SKIPPED_TYPES = new Set(["image", "media", "font"]);
-const PASS_THROUGH = /^(data|blob|about):/i;
 
 export function renderingEnabled(env = process.env) {
   return String(env.QAFG_RENDER_PAGES || "auto").toLowerCase() !== "off";
 }
+
+// Chromium's sandbox contains a page that exploits the browser itself. A public site takes URLs from
+// strangers, so it is on there, and if the host does not allow it the render fails rather than running
+// without. QAFG_CHROMIUM_SANDBOX=on|off overrides. Local default: off, Playwright's own default.
+export function chromiumSandbox(env = process.env) {
+  const value = String(env.QAFG_CHROMIUM_SANDBOX || "").toLowerCase();
+  if (value === "on" || value === "off") return value === "on";
+  return isHosted(env);
+}
+
+// What Chromium needs to start, and nothing else from the server's environment.
+const browserEnv = () => Object.fromEntries(
+  ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "SYSTEMROOT", "WINDIR", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMFILES", "PROGRAMFILES(X86)", "LD_LIBRARY_PATH", "FONTCONFIG_PATH"]
+    .filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]));
 
 export async function loadChromium() {
   try {
@@ -36,40 +54,43 @@ let pending = 0; // renders running or waiting
 const MAX_PENDING = 3; // one running + two waiting: a burst waits at most ~3 deadlines, the rest skip rendering
 
 // Returns the rendered HTML (capped), or null when rendering is unavailable or failed.
-// `assertSafe(url)` must throw for URLs that may not be requested.
-export function renderPage(url, { assertSafe, chromium, timeoutMs = 15_000, log = console.log } = {}) {
+// `resolve(url)` checks a URL and returns the addresses to connect to, or throws (safeFetch.js). It can be
+// replaced in tests.
+export function renderPage(url, { resolve = resolveSafe, chromium, timeoutMs = 15_000, log = console.log } = {}) {
   if (pending >= MAX_PENDING) {
     log("Page rendering skipped: too many renders already waiting.");
     return Promise.resolve(null);
   }
   pending++;
-  const run = queue.then(() => doRender(url, { assertSafe, chromium, timeoutMs, log }));
+  const run = queue.then(() => doRender(url, { resolve, chromium, timeoutMs, log }));
   queue = run.catch(() => {});
   return run.finally(() => { pending--; });
 }
 
-async function doRender(url, { assertSafe, chromium, timeoutMs, log }) {
+async function doRender(url, { resolve, chromium, timeoutMs, log }) {
   const engine = chromium || (await loadChromium());
   if (!engine) {
     log("Page rendering skipped: playwright is not installed (npm install --no-save playwright).");
     return null;
   }
-  await assertSafe(url);
+  await resolve(url);
 
   let browser;
+  let proxy;
   let timer;
   let abandoned = false; // set once the deadline passed, so a late launch closes itself
-  const verdicts = new Map(); // origin -> Promise<boolean>, so each host is resolved once
-  const allowed = (target) => {
-    if (PASS_THROUGH.test(target)) return Promise.resolve(true);
-    let key;
-    try { key = new URL(target).origin; } catch { return Promise.resolve(false); }
-    if (!verdicts.has(key)) verdicts.set(key, assertSafe(target).then(() => true, () => false));
-    return verdicts.get(key);
-  };
-
   const work = (async () => {
-    const launched = await engine.launch({ headless: true });
+    proxy = await startSafeProxy({ resolve });
+    if (abandoned) { proxy.close(); throw new Error("abandoned"); }
+    const launched = await engine.launch({
+      headless: true,
+      chromiumSandbox: chromiumSandbox(),
+      env: browserEnv(),
+      // Chromium skips the proxy for loopback addresses unless told otherwise.
+      proxy: { server: proxy.url, bypass: "<-loopback>" },
+      // The WebRTC switch has a different name in full Chrome and in the headless build.
+      args: ["--disable-quic", "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+    });
     if (abandoned) { await launched.close().catch(() => {}); throw new Error("abandoned"); }
     browser = launched;
     const context = await browser.newContext({
@@ -78,10 +99,10 @@ async function doRender(url, { assertSafe, chromium, timeoutMs, log }) {
       userAgent: "Mozilla/5.0 (compatible; QAFrameworkGenerator/1.0)"
     });
     await context.route("**/*", async (route) => {
-      const req = route.request();
-      if (SKIPPED_TYPES.has(req.resourceType())) return route.abort();
-      return (await allowed(req.url())) ? route.continue() : route.abort("blockedbyclient");
+      if (SKIPPED_TYPES.has(route.request().resourceType())) return route.abort();
+      return route.continue(); // the proxy decides what may be reached
     });
+    await context.addInitScript(() => { delete globalThis.RTCPeerConnection; delete globalThis.webkitRTCPeerConnection; });
     const page = await context.newPage();
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
     // Client-side apps mount after load: wait for something interactive, but do not hang.
@@ -98,12 +119,15 @@ async function doRender(url, { assertSafe, chromium, timeoutMs, log }) {
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("render timed out")), timeoutMs); })
     ]);
   } catch (error) {
-    log("Page rendering failed:", error.message);
+    const launchFailed = !browser && !/timed out/.test(error.message);
+    log("Page rendering failed:", error.message.split("\n")[0],
+      launchFailed && chromiumSandbox() ? "(Chromium's sandbox is on; the host may not allow it, see Hosted mode in CLAUDE.md)" : "");
     return null;
   } finally {
     clearTimeout(timer);
     abandoned = true;
     work.catch(() => {}); // the race may have abandoned it
     if (browser) await browser.close().catch(() => {});
+    proxy?.close();
   }
 }
