@@ -7,11 +7,6 @@
       "name": "qa-framework",
       "source": "./plugin",
       "description": "Generate a test automation framework from a live site, or convert an existing one to another framework or language."
-    },
-    {
-      "name": "qa-framework-generator",
-      "source": "./",
-      "description": "Generate a Playwright test automation framework for a target website."
     }
   ]
 }

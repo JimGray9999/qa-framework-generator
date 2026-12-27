@@ -6,7 +6,7 @@ import http from "node:http";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -34,14 +34,6 @@ test("plugin: the marketplace entry points at the plugin", () => {
   assert.ok(entry, `${plugin.name} is not listed`);
   assert.equal(join(ROOT, entry.source), PLUGIN);
   assert.match(plugin.version, /^\d+\.\d+\.\d+$/);
-});
-
-test("plugin: the marketplace also exposes the root generator plugin", () => {
-  const market = readJson(join(ROOT, ".claude-plugin", "marketplace.json"));
-  const plugin = readJson(join(ROOT, ".claude-plugin", "plugin.json"));
-  const entry = market.plugins.find((p) => p.name === plugin.name);
-  assert.ok(entry, `${plugin.name} is not listed`);
-  assert.equal(resolve(ROOT, entry.source), ROOT);
 });
 
 test("plugin: every skill has a matching name and a description", () => {
