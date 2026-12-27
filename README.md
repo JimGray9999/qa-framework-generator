@@ -93,6 +93,14 @@ An AI-powered web application that generates complete test automation frameworks
    - Expand individual tests to see error details
    - Download the framework as a ZIP for your own projects
 
+## Claude Code Plugin
+
+[`plugin/`](plugin/README.md) offers the same idea as a Claude Code plugin. It generates a framework from a live site, and also converts existing suites, such as Selenium to Playwright. It runs without this app.
+
+```bash
+claude --plugin-dir ./plugin
+```
+
 ## Project Structure
 
 ```

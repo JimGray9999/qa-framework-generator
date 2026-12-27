@@ -1,0 +1,10 @@
+{
+  "name": "qa-framework",
+  "version": "0.1.0",
+  "description": "Generate a test automation framework from a live site, or convert an existing one to another framework or language.",
+  "author": { "name": "Jim Gray", "url": "https://github.com/JimGray9999" },
+  "homepage": "https://github.com/JimGray9999/qa-framework-generator",
+  "repository": "https://github.com/JimGray9999/qa-framework-generator",
+  "license": "MIT",
+  "keywords": ["qa", "test-automation", "playwright", "selenium", "cypress", "page-object-model", "migration"]
+}
