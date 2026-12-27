@@ -102,7 +102,7 @@ docker build -f Dockerfile.hosted -t qa-framework-site .
 ```
 
 ```bash
-docker run -p 3001:3001 -e QAFG_PUBLIC_ORIGIN=http://localhost:3001 -e QAFG_TRUST_PROXY=0 qa-framework-site
+docker run --cap-add=SYS_ADMIN -p 3001:3001 -e QAFG_PUBLIC_ORIGIN=http://localhost:3001 -e QAFG_TRUST_PROXY=0 qa-framework-site
 ```
 
 On a hosting platform, set these and run a single instance:
@@ -112,7 +112,7 @@ On a hosting platform, set these and run a single instance:
 | `QAFG_PUBLIC_ORIGIN` | The site's address, e.g. `https://qa.example.com` |
 | `QAFG_TRUST_PROXY` | Number of reverse proxies in front of the app, usually `1` |
 
-Sites that build their page with JavaScript, such as Sauce Demo, get generic selectors, because hosted mode does not render pages by default.
+Sites that build their page with JavaScript, such as Sauce Demo, are read with a headless Chromium. It runs only with Chromium's sandbox, which Docker allows with `--cap-add=SYS_ADMIN`. If your platform does not allow that, those sites get generic selectors. See "Hosted mode" in [CLAUDE.md](CLAUDE.md) for the alternatives.
 
 ## Claude Code Plugin
 

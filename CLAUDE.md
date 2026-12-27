@@ -122,12 +122,13 @@ Text from a live page is attacker-controlled too, so the manual and agent paths 
   runs and two wait; further requests skip rendering. Optional: Playwright is loaded on demand and is NOT in `package.json`
   (the lockfile must stay in sync); install with `npm install --no-save playwright && npx playwright install chromium`. Without it,
   or with `QAFG_RENDER_PAGES=off`, the static result is kept. The browser is hostile-page exposure on the server, so: every request
-  it makes goes through `assertSafeUrl` (unsafe ones are aborted), images/media/fonts and service workers are blocked, each render uses
-  a throw-away context under one 15 s deadline, and only one render runs at a time. Gaps: DNS rebinding (the guard resolves separately
-  from the browser) and WebSockets are not covered. Tested against a local client-rendered fixture with real Chromium; not yet
+  it makes goes through a loopback proxy (`safeProxy.js`) that resolves, checks and connects in one step, which covers redirects, WebSockets,
+  workers and DNS rebinding; WebRTC and QUIC, which bypass proxies, are disabled; traffic per render is capped; the browser gets none of the
+  server's environment; images/media/fonts and service workers are blocked; each render uses a throw-away browser under one 15 s deadline,
+  one at a time. `tests/pageRender.test.js` attacks this with real Chromium (skipped without Playwright, so run it after changing either file). Tested against a local client-rendered fixture with real Chromium; not yet
   exercised through `/api/generate` or against a real site.
 - **Plain fetch** (`safeFetch.js`): resolves DNS once, checks every address (IPv4 and IPv6), connects to exactly those addresses, and
-  checks every redirect hop. DNS rebinding is therefore covered here, but still not for rendered pages.
+  checks every redirect hop, so DNS rebinding cannot get through.
 - **Published demo credentials** (`demoCredentials.js`): sites like Sauce Demo print their own test logins ("Accepted usernames are: ...",
   "Password for all users: ..."). This is a deliberate, narrow exception to credential redaction. The extractor needs an explicit
   accepted/demo/test/sample phrase AND a later "password ... :" phrase, takes at most 8 username tokens from `[A-Za-z0-9_.@+-]`, and a
@@ -159,8 +160,10 @@ Text from a live page is attacker-controlled too, so the manual and agent paths 
   reverse proxies; a wrong value either merges all visitors into one rate limit or lets them forge their address).
 - `/api/session` gives any visitor a token, so the token is not a login. Protection is having nothing valuable behind it, plus limits:
   per-address rate limits and `QAFG_MAX_CONCURRENT_GENERATIONS` (default 8) model calls at once. Both live in memory, so run one instance.
-- **Page rendering is off by default** (DNS rebinding, see `pageRender.js`), so client-rendered sites such as Sauce Demo yield no real
-  selectors or demo credentials. `QAFG_RENDER_PAGES=auto` plus Playwright turns it on; `Dockerfile.hosted` does not include Playwright.
+- **Page rendering is on when Playwright is present** (`Dockerfile.hosted` includes it) and Chromium's own sandbox is REQUIRED there. If the
+  host does not allow it (Docker's default seccomp profile blocks it for non-root users), rendering fails, the log says so, and the static
+  result is used. Either allow user namespaces (for Docker: Playwright's seccomp profile, or `--cap-add=SYS_ADMIN`), or accept the risk with
+  `QAFG_CHROMIUM_SANDBOX=off`: a page that exploits Chromium could then read visitors' API keys from the server's memory.
 - **Not verified:** the Docker image build, a real hosting platform, and a real provider call. Tested with a stand-in for the Anthropic SDK.
 
 ---

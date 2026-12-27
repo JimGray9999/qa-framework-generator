@@ -24,7 +24,7 @@ import { debugLog } from "./debug.js";
 import { sandboxMode, sandboxLimits, checkSandboxReady, runPhase, SANDBOX_PHASE_TIMEOUT_MS, validateRequirements, findLocalTarget, readBoundedJson, capReport } from "./sandbox.js";
 import { securityHeaders } from "./middleware/securityHeaders.js";
 import { hostedConfig } from "./hosted.js";
-import { assertSafeUrl, fetchPageSafely } from "./safeFetch.js";
+import { fetchPageSafely } from "./safeFetch.js";
 import { runIntake } from "./agents/intake.js";
 import { runTestPlanner } from "./agents/testPlanner.js";
 import { runArchitect, validateArchitecture } from "./agents/architect.js";
@@ -506,7 +506,7 @@ async function analyzePage(targetUrl) {
     // (or with QAFG_RENDER_PAGES=off) the static result is kept.
     const nothingFound = !(pageData.inputs.length || pageData.buttons.length || pageData.forms.length || pageData.links.length);
     if (nothingFound && renderingEnabled()) {
-      const renderedHtml = await renderPage(targetUrl, { assertSafe: assertSafeUrl });
+      const renderedHtml = await renderPage(targetUrl);
       if (renderedHtml) {
         finalHtml = renderedHtml.slice(0, 120_000);
         extract(finalHtml);

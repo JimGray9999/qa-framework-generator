@@ -33,7 +33,7 @@ export function isPublicAddress(address) {
 }
 
 // Checks a URL and returns { url, addresses }: the public addresses its host resolved to. Throws otherwise.
-async function resolveSafe(raw, { lookup = dnsLookup, isAllowed = isPublicAddress } = {}) {
+export async function resolveSafe(raw, { lookup = dnsLookup, isAllowed = isPublicAddress } = {}) {
   let url;
   try {
     url = new URL(raw);
@@ -58,10 +58,6 @@ async function resolveSafe(raw, { lookup = dnsLookup, isAllowed = isPublicAddres
   return { url, addresses };
 }
 
-export async function assertSafeUrl(raw, options) {
-  await resolveSafe(raw, options);
-}
-
 const HEADERS = {
   "User-Agent": "Mozilla/5.0 (compatible; QAFrameworkGenerator/1.0)",
   Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
@@ -69,10 +65,13 @@ const HEADERS = {
 };
 const DECODERS = { gzip: zlib.createGunzip, "x-gzip": zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress };
 
+// A `lookup` for net/http that answers with addresses that were already checked, never asking DNS again.
+export const pinnedLookup = (addresses) => (_host, opts, cb) =>
+  (opts.all ? cb(null, addresses) : cb(null, addresses[0].address, addresses[0].family));
+
 function requestOnce({ url, addresses }, signal) {
   return new Promise((resolve, reject) => {
-    const pinned = (_host, opts, cb) => (opts.all ? cb(null, addresses) : cb(null, addresses[0].address, addresses[0].family));
-    const req = (url.protocol === "https:" ? https : http).get(url, { agent: false, lookup: pinned, signal, headers: HEADERS }, resolve);
+    const req = (url.protocol === "https:" ? https : http).get(url, { agent: false, lookup: pinnedLookup(addresses), signal, headers: HEADERS }, resolve);
     req.on("error", reject);
   });
 }

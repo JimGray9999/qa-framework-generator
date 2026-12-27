@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import zlib from "node:zlib";
 import { isHosted, hostedConfig } from "../hosted.js";
-import { isPublicAddress, assertSafeUrl, fetchPageSafely } from "../safeFetch.js";
-import { renderingEnabled } from "../pageRender.js";
+import { isPublicAddress, resolveSafe, fetchPageSafely } from "../safeFetch.js";
+import { chromiumSandbox } from "../pageRender.js";
 import { securityHeaders } from "../middleware/securityHeaders.js";
 
 const OK = { QAFG_HOSTED: "true", QAFG_PUBLIC_ORIGIN: "https://qa.example.com/", QAFG_TRUST_PROXY: "1" };
@@ -26,10 +26,11 @@ test("hosted: an incomplete or insecure setup does not start", () => {
   for (const h of [undefined, "", "true", "-1", "10"]) assert.throws(() => hostedConfig({ ...OK, QAFG_TRUST_PROXY: h }), /QAFG_TRUST_PROXY/);
 });
 
-test("hosted: page rendering is off unless asked for", () => {
-  assert.equal(renderingEnabled({}), true);
-  assert.equal(renderingEnabled(OK), false);
-  assert.equal(renderingEnabled({ ...OK, QAFG_RENDER_PAGES: "auto" }), true);
+test("hosted: Chromium's sandbox is on unless switched off explicitly", () => {
+  assert.equal(chromiumSandbox({}), false);
+  assert.equal(chromiumSandbox(OK), true);
+  assert.equal(chromiumSandbox({ ...OK, QAFG_CHROMIUM_SANDBOX: "maybe" }), true);
+  assert.equal(chromiumSandbox({ ...OK, QAFG_CHROMIUM_SANDBOX: "off" }), false);
 });
 
 test("hosted: the page may only talk to its own origin", () => {
@@ -47,11 +48,11 @@ test("SSRF: internal addresses are refused in every notation", async () => {
   for (const a of ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700:4700::1111", "2a00:1450:4001:81b::200e"]) assert.equal(isPublicAddress(a), true, a);
   // URL parsing turns the odd spellings into an address before the check.
   for (const u of ["http://[::1]:3001/", "http://[::ffff:127.0.0.1]/", "http://2130706433/", "http://0x7f.1/", "http://0177.0.0.1/", "file:///etc/passwd", "nonsense"]) {
-    await assert.rejects(assertSafeUrl(u), undefined, u);
+    await assert.rejects(resolveSafe(u), undefined, u);
   }
   // One internal address among public ones is enough to refuse the name.
   const lookup = async () => [{ address: "8.8.8.8", family: 4 }, { address: "10.0.0.1", family: 4 }];
-  await assert.rejects(assertSafeUrl("http://mixed.test/", { lookup }), /private\/internal/);
+  await assert.rejects(resolveSafe("http://mixed.test/", { lookup }), /private\/internal/);
 });
 
 // A local server stands in for the internet: "public.test" resolves to 127.0.0.1, which the test allows.
