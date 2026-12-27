@@ -1,13 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useFrameworkStorage } from './useFrameworkStorage';
+import AgentPipeline from './AgentPipeline';
 
-const loadSettings = () => {
-  try {
-    const raw = localStorage.getItem('qafg.settings');
-    if (raw) return JSON.parse(raw);
-  } catch (e) {}
-  return { provider: 'claude-local', apiKey: '' };
-};
+import { loadSettings as loadStoredSettings, saveSettings as saveStoredSettings, isLocalHost, safeStorage } from './settingsStorage';
+
+// API key in sessionStorage, everything else in localStorage (audit H3; see settingsStorage.js).
+const loadSettings = () => loadStoredSettings(safeStorage(window, 'localStorage'), safeStorage(window, 'sessionStorage'));
 
 // ─── Inline SVG icons ─────────────────────────────────────────────────────────
 
@@ -17,6 +15,13 @@ const IconGrid = () => (
     <rect x="14" y="3" width="7" height="7" rx="1.5"/>
     <rect x="3" y="14" width="7" height="7" rx="1.5"/>
     <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+  </svg>
+);
+
+const IconAgents = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/>
+    <path d="M7 6h10M6 8l5 8M18 8l-5 8"/>
   </svg>
 );
 
@@ -135,22 +140,34 @@ const QAFrameworkGenerator = () => {
   const [settings, setSettings] = useState(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
   const [providerStatus, setProviderStatus] = useState(null);
-  const [sessionToken, setSessionToken] = useState(null);
+  const tokenRef = useRef(null);
 
   const API_BASE = 'http://localhost:3001';
-  const apiFetch = (path, opts = {}) => {
-    const headers = { ...(opts.headers || {}) };
-    if (sessionToken) headers['Authorization'] = `Bearer ${sessionToken}`;
-    return fetch(`${API_BASE}${path}`, { ...opts, headers });
+
+  // The server mints a new bearer token every time it starts. Fetch it lazily, and on
+  // a 401 (server restarted since page load, or it was down when the page loaded)
+  // fetch a fresh one and retry the request once.
+  const fetchToken = async () => {
+    const r = await fetch(`${API_BASE}/api/session`);
+    const d = await r.json();
+    tokenRef.current = d.token;
+    return d.token;
+  };
+
+  const apiFetch = async (path, opts = {}) => {
+    const send = (token) => fetch(`${API_BASE}${path}`, {
+      ...opts,
+      headers: { ...(opts.headers || {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    const used = tokenRef.current ?? await fetchToken().catch(() => null);
+    const res = await send(used);
+    if (res.status !== 401) return res;
+    const fresh = await fetchToken().catch(() => null);
+    return fresh && fresh !== used ? send(fresh) : res;
   };
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/session`)
-      .then(r => r.json())
-      .then(d => {
-        setSessionToken(d.token);
-        return fetch(`${API_BASE}/api/providers`, { headers: { Authorization: `Bearer ${d.token}` } });
-      })
+    apiFetch('/api/providers')
       .then(r => r.json())
       .then(d => setProviderStatus(d.providers))
       .catch(() => {});
@@ -158,7 +175,7 @@ const QAFrameworkGenerator = () => {
 
   const saveSettings = (next) => {
     setSettings(next);
-    localStorage.setItem('qafg.settings', JSON.stringify(next));
+    saveStoredSettings(next, safeStorage(window, 'localStorage'), safeStorage(window, 'sessionStorage'));
   };
 
   const [isGenerating, setIsGenerating] = useState(false);
@@ -171,7 +188,9 @@ const QAFrameworkGenerator = () => {
   const [testStatus, setTestStatus] = useState(null);
   const [testReport, setTestReport] = useState(null);
   const [expandedTests, setExpandedTests] = useState({});
-  const [activeTab, setActiveTab] = useState('config');
+  const [activeTab, setActiveTab] = useState('agents');
+  // Quick Start hands its form values to the agent pipeline, which plans, architects and writes the framework.
+  const [quickStart, setQuickStart] = useState(null);
 
   const { saved, save: saveToLibrary, remove: removeFromLibrary } = useFrameworkStorage();
 
@@ -191,6 +210,16 @@ const QAFrameworkGenerator = () => {
 
   const addLog = (message) => {
     setAnalysisLog(prev => [...prev, { time: new Date().toLocaleTimeString(), message }]);
+  };
+
+  const startQuickStart = () => {
+    setError(null);
+    if (config.framework !== 'playwright') {
+      setError(`The agent pipeline only supports Playwright so far. "${config.framework}" is not available yet.`);
+      return;
+    }
+    setQuickStart({ id: Date.now(), language: config.language, framework: config.framework, targetUrl: config.targetUrl.trim() });
+    setActiveTab('agents');
   };
 
   const generateFramework = async () => {
@@ -321,6 +350,12 @@ const QAFrameworkGenerator = () => {
         }),
       });
 
+      // Non-2xx (e.g. 429 rate limited, 401) is a JSON error, not an event stream.
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || `Test run failed to start (${response.status})`);
+      }
+
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
 
@@ -421,13 +456,32 @@ const QAFrameworkGenerator = () => {
 
   // ─── Nav items ────────────────────────────────────────────────────────────
   const navItems = [
-    { id: 'config',   label: 'Config',   icon: <IconGrid /> },
+    { id: 'agents',   label: 'Agents',   icon: <IconAgents /> },
+    { id: 'config',   label: 'Quick Start',   icon: <IconGrid /> },
     { id: 'explorer', label: 'Files',    icon: <IconFolder /> },
     { id: 'testrun',  label: 'Tests',    icon: <IconPlay /> },
     { id: 'library',  label: 'Library',  icon: <IconClock /> },
   ];
 
-  const tabLabel = { config: 'Framework Configuration', explorer: 'File Explorer', testrun: 'Test Runner', library: 'Saved Frameworks' };
+  const tabLabel = { agents: 'AI Agent Pipeline', config: 'Quick Start', explorer: 'File Explorer', testrun: 'Test Runner', library: 'Saved Frameworks' };
+
+  // Called by the agent pipeline once the Automation Engineer has produced the framework.
+  const handleAgentFramework = (result, request, artifacts) => {
+    setGeneratedFiles(result);
+    setActiveFile(result.files[0]?.name || null);
+    setConfig(prev => ({ ...prev, language: request.language, framework: request.framework, targetUrl: request.targetUrl }));
+    setTestReport(null);
+    setTestOutput([]);
+    setTestStatus(null);
+    setError(null);
+    setAnalysisLog([
+      { time: new Date().toLocaleTimeString(), message: `Agent pipeline: ${artifacts.testPlan.scenarios.length} scenarios planned, ${artifacts.architecture.files.length} files architected` },
+      { time: new Date().toLocaleTimeString(), message: `Generated ${result.files.length} files` },
+    ]);
+    saveToLibrary(result, { ...config, language: request.language, framework: request.framework, targetUrl: request.targetUrl })
+      .then(entry => addLog(`Saved to library as "${entry.name}"`))
+      .catch(() => {});
+  };
 
   const loadFromLibrary = (entry) => {
     setGeneratedFiles({ files: entry.files });
@@ -525,6 +579,18 @@ const QAFrameworkGenerator = () => {
           </div>
         </div>
 
+        {/* ── Tab: Agents ── (always mounted, only hidden: switching tabs must not lose a running or approved pipeline) */}
+        <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', display: activeTab === 'agents' ? 'flex' : 'none' }}>
+          <AgentPipeline
+            apiFetch={apiFetch}
+            settings={settings}
+            onFrameworkReady={handleAgentFramework}
+            onOpenFiles={() => setActiveTab('explorer')}
+            quickStart={quickStart}
+            onQuickStartConsumed={() => setQuickStart(null)}
+          />
+        </div>
+
         {/* ── Tab: Config ── */}
         {activeTab === 'config' && (
           <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
@@ -560,7 +626,7 @@ const QAFrameworkGenerator = () => {
                   style={sel}
                 >
                   {frameworks[config.language].map(fw => (
-                    <option key={fw} value={fw}>{fw}</option>
+                    <option key={fw} value={fw} disabled={fw !== 'playwright'}>{fw === 'playwright' ? fw : `${fw} (not supported yet)`}</option>
                   ))}
                 </select>
               </div>
@@ -611,7 +677,7 @@ const QAFrameworkGenerator = () => {
 
               {/* Generate button */}
               <button
-                onClick={generateFramework}
+                onClick={startQuickStart}
                 disabled={isGenerating}
                 style={{ width: '100%', padding: '12px', background: isGenerating ? 'rgba(99,102,241,0.4)' : 'linear-gradient(135deg,#5b5fc7,#7c3aed)', border: 'none', borderRadius: '8px', color: '#fff', fontSize: '13px', fontWeight: 700, cursor: isGenerating ? 'not-allowed' : 'pointer', fontFamily: "'Inter', sans-serif", display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '9px', boxShadow: isGenerating ? 'none' : '0 4px 14px rgba(99,102,241,.38)', letterSpacing: '.01em' }}
               >
@@ -1081,7 +1147,7 @@ const SettingsModal = ({ settings, providerStatus, onSave, onClose }) => {
       <div onClick={(e) => e.stopPropagation()} style={{ background: '#111316', border: '1px solid rgba(99,102,241,0.35)', borderRadius: '12px', padding: '28px', width: '520px', maxWidth: '90vw', color: '#e4e4e7', fontFamily: "'Inter', sans-serif" }}>
         <h2 style={{ margin: '0 0 10px 0', color: '#a5b4fc', fontSize: '1.1rem' }}>⚙ Settings</h2>
         <p style={{ color: '#71717a', fontSize: '0.8rem', margin: '0 0 8px 0', lineHeight: 1.5 }}>
-          Choose which AI generates your test framework. API keys are stored locally in your browser only.
+          Choose which AI generates your test framework. API keys are kept in this browser tab only (cleared when the tab closes).
         </p>
 
         <label style={{ display: 'block', marginTop: '16px', fontSize: '0.75rem', color: '#71717a', textTransform: 'uppercase', letterSpacing: '.06em' }}>AI Provider</label>
@@ -1146,6 +1212,11 @@ const SettingsModal = ({ settings, providerStatus, onSave, onClose }) => {
               style={{ width: '100%', marginTop: '6px', padding: '10px', background: 'rgba(255,255,255,.04)', color: '#e4e4e7', border: `1px solid ${saveError ? 'rgba(239,68,68,.6)' : 'rgba(255,255,255,.1)'}`, borderRadius: '8px', fontFamily: "'Inter', sans-serif", fontSize: '0.85rem', boxSizing: 'border-box', outline: 'none' }}
             />
             {saveError && <div style={{ marginTop: '8px', fontSize: '0.78rem', color: '#f87171' }}>{saveError}</div>}
+            {!isLocalHost(window.location.hostname) && (
+              <div style={{ marginTop: '8px', fontSize: '0.78rem', color: '#fbbf24', lineHeight: 1.5 }}>
+                Warning: this page is not served from localhost. Anyone who controls this site or the network path to it can read a key entered here. Use a key you can revoke, or run the app locally.
+              </div>
+            )}
           </>
         )}
 

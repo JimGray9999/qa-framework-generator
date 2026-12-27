@@ -1,19 +1,17 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { spawn } from "child_process";
-import { existsSync } from "fs";
-import { homedir } from "os";
+import { mkdtemp, rm } from "fs/promises";
+import { tmpdir } from "os";
 import { join } from "path";
+import { resolveClaudeBin, spawnClaude } from "./claudeBin.js";
+import { isolatedClaudeSpec } from "./claudeIsolation.js";
+import { envInt, MAX_TIMER_MS } from "./config.js";
+import { killTree, markOwnGroup } from "./processScope.js";
 
-function resolveClaudeBin() {
-  if (process.env.CLAUDE_BIN && existsSync(process.env.CLAUDE_BIN)) return process.env.CLAUDE_BIN;
-  const candidates = [
-    join(homedir(), ".local/bin/claude"),
-    "/opt/homebrew/bin/claude",
-    "/usr/local/bin/claude",
-    join(homedir(), ".claude/local/claude")
-  ];
-  for (const c of candidates) if (existsSync(c)) return c;
-  return "claude"; // fall back to PATH
+// Errors the user can act on (missing key, CLI not installed) are safe to show verbatim.
+function exposed(message) {
+  const err = new Error(message);
+  err.expose = true;
+  return err;
 }
 
 const SYSTEM_PROMPT = `You are a code generation assistant that outputs ONLY valid JSON.
@@ -29,21 +27,21 @@ CRITICAL RULES FOR VALID JSON:
 
 Your entire response must be a single valid JSON object, nothing else.`;
 
-async function callAnthropicAPI({ apiKey, userPrompt }) {
+async function callAnthropicAPI({ apiKey, userPrompt, system = SYSTEM_PROMPT }) {
   const key = apiKey || process.env.ANTHROPIC_API_KEY;
-  if (!key) throw new Error("No Anthropic API key provided. Enter one in Settings or choose a different provider.");
+  if (!key) throw exposed("No Anthropic API key provided. Enter one in Settings or choose a different provider.");
   const client = new Anthropic({ apiKey: key });
   const message = await client.messages.create({
     model: "claude-sonnet-4-20250514",
     max_tokens: 8000,
-    system: SYSTEM_PROMPT,
+    system,
     messages: [{ role: "user", content: userPrompt }]
   });
   return message.content[0].text;
 }
 
-async function callOpenAICompatible({ apiKey, userPrompt, model, url, providerLabel }) {
-  if (!apiKey) throw new Error(`No ${providerLabel} API key provided. Enter one in Settings or choose a different provider.`);
+async function callOpenAICompatible({ apiKey, userPrompt, model, url, providerLabel, system = SYSTEM_PROMPT }) {
+  if (!apiKey) throw exposed(`No ${providerLabel} API key provided. Enter one in Settings or choose a different provider.`);
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -54,7 +52,7 @@ async function callOpenAICompatible({ apiKey, userPrompt, model, url, providerLa
       model,
       max_tokens: 8000,
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
+        { role: "system", content: system },
         { role: "user", content: userPrompt }
       ]
     })
@@ -67,28 +65,28 @@ async function callOpenAICompatible({ apiKey, userPrompt, model, url, providerLa
   return data.choices?.[0]?.message?.content || "";
 }
 
-async function callOpenAI({ apiKey, userPrompt, model = "gpt-4o" }) {
+async function callOpenAI({ apiKey, userPrompt, model = "gpt-4o", system }) {
   return callOpenAICompatible({
     apiKey: apiKey || process.env.OPENAI_API_KEY,
-    userPrompt, model,
+    userPrompt, model, system,
     url: "https://api.openai.com/v1/chat/completions",
     providerLabel: "OpenAI"
   });
 }
 
-async function callGrok({ apiKey, userPrompt, model = "grok-2-latest" }) {
+async function callGrok({ apiKey, userPrompt, model = "grok-2-latest", system }) {
   return callOpenAICompatible({
     apiKey: apiKey || process.env.XAI_API_KEY || process.env.GROK_API_KEY,
-    userPrompt, model,
+    userPrompt, model, system,
     url: "https://api.x.ai/v1/chat/completions",
     providerLabel: "Grok (xAI)"
   });
 }
 
-async function callPerplexity({ apiKey, userPrompt, model = "sonar-pro" }) {
+async function callPerplexity({ apiKey, userPrompt, model = "sonar-pro", system }) {
   return callOpenAICompatible({
     apiKey: apiKey || process.env.PERPLEXITY_API_KEY,
-    userPrompt, model,
+    userPrompt, model, system,
     url: "https://api.perplexity.ai/chat/completions",
     providerLabel: "Perplexity"
   });
@@ -96,66 +94,141 @@ async function callPerplexity({ apiKey, userPrompt, model = "sonar-pro" }) {
 
 // Calls the locally installed Claude Code CLI (`claude -p`) which uses the user's
 // logged-in session — no API key required.
-async function callClaudeLocal({ userPrompt }) {
+async function callClaudeLocal({ userPrompt, system = SYSTEM_PROMPT, isolated = false }) {
   const claudeBin = resolveClaudeBin();
-  return await new Promise((resolve, reject) => {
-    const fullPrompt = `${SYSTEM_PROMPT}\n\n${userPrompt}`;
-    console.log(`[claude-local] using binary: ${claudeBin}`);
+  // Isolated mode (untrusted source-derived prompts): no tools, MCP servers or hooks, an
+  // allow-listed environment and an empty scratch directory (see claudeIsolation.js).
+  // Anything else is launched exactly as before.
+  let args = ["-p", "--output-format", "text"];
+  let childEnv;
+  let cwd;
+  if (isolated) {
+    const spec = isolatedClaudeSpec({ bin: claudeBin });
+    args = spec.args;
+    childEnv = spec.env;
+    cwd = await mkdtemp(join(tmpdir(), "qafg-claude-"));
+  } else {
     // Strip ANTHROPIC_API_KEY from env so claude uses the subscription login
     // instead of falling back to API-key billing (which may be out of credits).
-    const childEnv = { ...process.env };
+    childEnv = { ...process.env };
     delete childEnv.ANTHROPIC_API_KEY;
     delete childEnv.ANTHROPIC_AUTH_TOKEN;
-    const proc = spawn(claudeBin, ["-p", "--output-format", "text"], {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: childEnv
+  }
+  try {
+    return await new Promise((resolve, reject) => {
+      const fullPrompt = `${system}\n\n${userPrompt}`;
+      console.log(`[claude-local] using binary: ${claudeBin}${isolated ? " (isolated: no tools, MCP or hooks)" : ""}`);
+      const proc = spawnClaude(claudeBin, args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: childEnv,
+        ...(cwd ? { cwd } : {}),
+        // POSIX: own process group, so a timeout can stop the CLI and anything it started.
+        // (Windows uses taskkill /T, which covers the cmd.exe shell of a .cmd wrapper.)
+        detached: process.platform !== "win32",
+      });
+      markOwnGroup(proc);
+      let stdout = "";
+      let stderr = "";
+      // A CLI that never answers (stalled network, a prompt it cannot act on) must not pin the
+      // request, the process and the scratch directory forever.
+      const timeoutMs = envInt("QAFG_CLAUDE_TIMEOUT_MS", 300_000, { max: MAX_TIMER_MS });
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        // Stop the whole process tree and wait until it is confirmed gone BEFORE rejecting: the
+        // caller's `finally` removes the scratch directory, which must not race a live process.
+        killTree(proc).then(() => reject(exposed(`The local Claude CLI did not respond within ${Math.round(timeoutMs / 1000)} seconds and was stopped. Try again, or choose a different provider.`)));
+      }, timeoutMs);
+      proc.stdout.on("data", (d) => (stdout += d.toString()));
+      proc.stderr.on("data", (d) => (stderr += d.toString()));
+      proc.on("error", (err) => {
+        if (timedOut) return;
+        clearTimeout(timer);
+        if (err.code === "ENOENT") {
+          reject(exposed("Local Claude CLI not found. Install Claude Code (https://claude.com/claude-code), set CLAUDE_BIN to its full path, or pick a different provider."));
+        } else {
+          reject(err);
+        }
+      });
+      proc.on("close", (code) => {
+        if (timedOut) return;
+        clearTimeout(timer);
+        if (code !== 0) {
+          reject(new Error(`claude CLI exited ${code}: ${stderr || stdout}`));
+        } else {
+          resolve(stdout);
+        }
+      });
+      // If the CLI exits immediately (not logged in, bad binary) writing to its stdin raises
+      // EPIPE; swallow it so the "close" handler reports the CLI's real error instead of
+      // the unhandled stream error taking the whole server down.
+      proc.stdin.on("error", () => {});
+      proc.stdin.write(fullPrompt);
+      proc.stdin.end();
     });
-    let stdout = "";
-    let stderr = "";
-    proc.stdout.on("data", (d) => (stdout += d.toString()));
-    proc.stderr.on("data", (d) => (stderr += d.toString()));
-    proc.on("error", (err) => {
-      if (err.code === "ENOENT") {
-        reject(new Error("Local Claude CLI not found. Install Claude Code (https://claude.com/claude-code) or pick a different provider."));
-      } else {
-        reject(err);
-      }
-    });
-    proc.on("close", (code) => {
-      if (code !== 0) {
-        reject(new Error(`claude CLI exited ${code}: ${stderr || stdout}`));
-      } else {
-        resolve(stdout);
-      }
-    });
-    proc.stdin.write(fullPrompt);
-    proc.stdin.end();
-  });
-}
-
-export async function generateWithProvider({ provider, apiKey, userPrompt, model }) {
-  switch ((provider || "anthropic-api").toLowerCase()) {
-    case "claude-local":
-      return await callClaudeLocal({ userPrompt });
-    case "openai":
-      return await callOpenAI({ apiKey, userPrompt, model });
-    case "grok":
-      return await callGrok({ apiKey, userPrompt, model });
-    case "perplexity":
-      return await callPerplexity({ apiKey, userPrompt, model });
-    case "anthropic-api":
-    default:
-      return await callAnthropicAPI({ apiKey, userPrompt });
+  } finally {
+    if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-export async function detectProviders() {
-  const claudeLocal = await new Promise((resolve) => {
+// `isolated` marks a prompt that contains untrusted content (repository source). Only the
+// local Claude CLI needs special handling; the API providers are tool-free by construction.
+export async function generateWithProvider({ provider, apiKey, userPrompt, model, system, isolated = false }) {
+  switch ((provider || "anthropic-api").toLowerCase()) {
+    case "claude-local":
+      return await callClaudeLocal({ userPrompt, system, isolated });
+    case "openai":
+      return await callOpenAI({ apiKey, userPrompt, model, system });
+    case "grok":
+      return await callGrok({ apiKey, userPrompt, model, system });
+    case "perplexity":
+      return await callPerplexity({ apiKey, userPrompt, model, system });
+    case "anthropic-api":
+    default:
+      return await callAnthropicAPI({ apiKey, userPrompt, system });
+  }
+}
+
+// `claude --version` is a process spawn, and the UI polls this route, so the probe result is cached
+// for 30 s (audit L4). Concurrent callers share one in-flight probe. Key flags are read fresh.
+// `claude --version` is a process spawn, and the UI polls this route, so the result is cached for 30 s
+// (audit L4). The 30 s starts when a probe FINISHES, and one pending probe is shared by every caller
+// until it settles, so a slow CLI can never cause a second spawn. The probe is bounded: a CLI that
+// hangs is killed (with anything it started) and reported unavailable.
+const DETECT_TTL_MS = 30_000;
+let claudeCache = null;   // { at, value }: the last finished probe
+let claudePending = null; // the probe in flight, shared
+export function clearProviderCache() { claudeCache = null; claudePending = null; }
+
+function probeClaude() {
+  return new Promise((resolve) => {
     const bin = resolveClaudeBin();
-    const proc = spawn(bin, ["--version"], { stdio: ["ignore", "pipe", "pipe"] });
-    proc.on("error", () => resolve(false));
-    proc.on("close", (code) => resolve(code === 0));
+    const timeoutMs = envInt("QAFG_PROBE_TIMEOUT_MS", 10_000, { max: MAX_TIMER_MS });
+    const proc = spawnClaude(bin, ["--version"], { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    markOwnGroup(proc);
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const timer = setTimeout(() => { killTree(proc).then(() => finish(false)); }, timeoutMs);
+    proc.on("error", () => finish(false));
+    proc.on("close", (code) => finish(code === 0));
   });
+}
+
+async function claudeAvailable(probe) {
+  if (claudeCache && Date.now() - claudeCache.at < DETECT_TTL_MS) return claudeCache.value;
+  if (!claudePending) {
+    const pending = new Promise((resolve) => resolve(probe())).catch(() => false).then((value) => {
+      claudeCache = { at: Date.now(), value };
+      return value;
+    }).finally(() => { if (claudePending === pending) claudePending = null; });
+    claudePending = pending;
+  }
+  return claudePending;
+}
+
+// `probe` can be replaced in tests.
+export async function detectProviders({ probe = probeClaude } = {}) {
+  const claudeLocal = await claudeAvailable(probe);
   return {
     "claude-local": { available: claudeLocal, requiresKey: false, label: "Claude (Local CLI)" },
     "anthropic-api": { available: true, requiresKey: true, hasEnvKey: !!process.env.ANTHROPIC_API_KEY, label: "Anthropic API (Claude)" },

@@ -33,7 +33,7 @@ and is chosen via the Settings modal (⚙ in the header). Selection persists in
 
 Key implementation details:
 
-- `providers.js` → `resolveClaudeBin()` checks `CLAUDE_BIN`, `~/.local/bin/claude`, Homebrew paths, `~/.claude/local/claude`, then falls back to `PATH`.
+- `claudeBin.js` → `resolveClaudeBin()` checks `CLAUDE_BIN`, then known install paths (`~/.local/bin/claude`, Homebrew, `~/.claude/local/claude`; on Windows `claude.exe` in `~/.local/bin` and `~/.claude/local`, and `%APPDATA%\npm\claude.cmd`), then searches `PATH` (Windows: `.exe`/`.cmd`/`.bat`), then falls back to bare `claude`. `spawnClaude()` runs `.cmd`/`.bat` wrappers through a shell on Windows.
 - When spawning `claude-local`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are **stripped from the child env** so Claude Code uses subscription auth instead of paid API-key auth. Don't undo this — it's load-bearing.
 - `GET /api/providers` reports availability (detects the local CLI, flags whether env keys exist) so the UI can disable unavailable options.
 
@@ -58,6 +58,77 @@ Framework references live in `plugin/references/frameworks/`. Check changes with
 
 ---
 
+## Repo analysis (optional pipeline input)
+
+The Agents tab can take the app's source code (public GitHub URL or an uploaded zip). A **Repo Analyst** agent
+reads it and produces a validated `repoContext` (pages, forms, auth, how to run, candidate flows, verified
+selectors) that the Planner, Architect and Engineer prompts include. The live URL becomes optional: without one
+the base URL found in the code (localhost only) or `http://localhost:3000` is used, and no live page is fetched.
+
+Security properties (do not weaken):
+- **Archives are untrusted and never touch the disk.** `repo/zipReader.js` is a small in-house reader (stored/deflate
+  only; no ZIP64, encryption or symlinks). Entries are read selectively into memory with a hard per-entry output cap
+  (`maxOutputLength`, whatever sizes the archive declares), an entry-count cap and bounds-checked offsets. Paths are
+  normalised because they appear in prompts.
+- **GitHub downloads** (`repo/github.js`): only `github.com` URLs are accepted; the request is built from validated
+  `owner/repo/ref` and goes to `api.github.com`; redirects are followed manually and each hop must be `https` on
+  `api.github.com` or `codeload.github.com`. Size (`QAFG_MAX_REPO_ZIP_BYTES`, default 25 MB) and time are capped.
+  Not verified against the live GitHub API from the dev sandbox (it could not reach GitHub).
+- **Secret filtering is best-effort, not a guarantee** (`repo/digest.js`): `.env*`, keys, certs, `credentials*`, etc.
+  are never read, and credential-like strings are pattern-redacted. Redaction covers EVERYTHING that leaves the server
+  (file samples, scripts, routes, selectors, paths, the rendered prompt, and the analysis that is passed on), runs on
+  whole files before clipping (so a secret cannot straddle the cut), and drops metadata that looks like a credential.
+  Patterns cannot catch every secret; the UI tells users the source goes to their selected provider and not to attach
+  code they would not share with it.
+- **Text-only execution for source-derived prompts.** Prompt instructions do not enforce a boundary, so the repository
+  routes and every agent that consumes `repoContext` call the provider with `isolated: true`. For the local Claude CLI
+  (`claudeIsolation.js`) that means `--tools ""`, `--strict-mcp-config`, `--disable-slash-commands`,
+  `--no-session-persistence`, `--settings '{"disableAllHooks":true}'`, an empty scratch cwd and an allow-listed
+  environment (`QAFG_CLAUDE_ENV_PASSTHROUGH=A,B` adds names; `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` are never passed).
+  Verified against `claude` 2.1.332: under the default flags user- and project-level hooks and MCP servers all ran; under
+  these none did. `--bare` is not used because it disables subscription login. On Windows the npm `.cmd` wrapper is
+  refused in isolated mode (arguments cannot be quoted reliably through a shell); use the native `claude.exe` or an API
+  provider (tool-free by construction). Re-check the flags when upgrading the CLI.
+- **Prompt injection:** repository text is fenced in `<<<FILE ...>>>` markers, the analyst prompt treats it as data, its
+  output is validated and size-capped, and selectors it cites must appear in the deterministic extraction. The
+  repo-derived base URL is parsed with `URL` and restricted to loopback hosts (no credentials, valid port). The existing
+  human review gates still apply. Fencing is mitigation only; the isolation above is what limits the damage.
+- **Resource bounds:** archive inflation is async (zlib thread pool) with a per-entry output cap; every read attempt,
+  failed or not, is charged to a decompression budget; overlapping entries are refused; extraction regexes are bounded and
+  files are scanned in bounded slices with the event loop yielded between files; each prompt section has a character
+  budget and the whole prompt has a hard cap (`DIGEST_LIMITS`).
+- Uploads use a per-route raw body parser mounted after auth and the rate limiter, so unauthenticated requests are never buffered.
+
+### Live pages and `/api/generate` (same threat model)
+
+Text from a live page is attacker-controlled too, so the manual and agent paths that analyse one are hardened alike:
+- **Isolation:** when a live page was fetched, the prompt runs `isolated` (the local Claude CLI gets no tools, MCP or hooks).
+  Downstream stages (Architect, Engineer) stay isolated whenever the URL came from the user, even if their own fetch fails
+  (e.g. the analysis cache expired): the plan and architecture they receive were derived from page text.
+  `QAFG_ISOLATE_LIVE_PAGES=false` turns this off for live pages only (e.g. Windows with only the npm `.cmd` wrapper, which
+  isolated mode refuses); repository content is always isolated and has no such switch.
+- **Page text** (`analyzePage`): control characters stripped, whitespace collapsed, credential-like strings redacted, each field
+  length-capped, the fence marker removed, and the block fenced as untrusted data. Extraction patterns are bounded (a hostile page
+  with 17,000 unclosed `<input ` tags took the old pattern over a second; the new one tens of ms) and at most 120 KB is scanned.
+- **`/api/generate` input** (audit item L5): `normalizeGenerateInput` accepts only a known language/framework pair and a real
+  http(s) URL without credentials, canonicalised before it reaches a prompt or generated code. The canonical URL is also
+  literal-safe (`literalSafeUrl`): `'`, `"`, backtick, `\`, `$`, `|`, `^`, `{`, `}`, `<`, `>` are percent-encoded, because the prompts
+  embed it inside string literals in several languages and `URL.toString()` keeps e.g. apostrophes in paths.
+- **Model output and file destinations** (`agents/generated.js`): ONE resolver (`resolveGeneratedPath`) decides where a file goes, and
+  validation, `/api/generate`, the Engineer, `/api/run-tests` staging and `/api/download-zip` export all use it (it used to be three
+  different formulas). `name` may carry a directory; if it repeats or extends `path` (by whole segments) it wins, else it is appended.
+  Rejected: `..`, absolute or drive paths, backslashes, control characters, Windows-reserved names (CON, NUL, COM1-9, LPT1-9, also
+  with an extension), `< > : " | ? *` (including NTFS `:stream`), trailing dots/spaces in a directory segment, case-insensitive
+  duplicates, over-long paths, and out-of-bounds counts/sizes. The canonical `{name, path, content}` is what is returned and stored.
+- **Errors:** the generate route returns only deliberately user-facing messages; provider stderr and internals stay in the log.
+- **Local CLI timeout:** `QAFG_CLAUDE_TIMEOUT_MS` (default 5 min) stops a CLI that never answers. The CLI runs in its own process group
+  (POSIX) and the whole tree is killed (`taskkill /T` on Windows, untested) and confirmed gone BEFORE the request fails, so the scratch dir
+  is never removed under a live process.
+  Observed on `claude` 2.1.332: in isolated mode a prompt that asks the model to use a tool it does not have sometimes makes the CLI
+  stall instead of answering (cause unknown); the timeout bounds it.
+
+---
+
 ## HTTP API
 
 | Endpoint | Purpose |
@@ -65,6 +136,9 @@ Framework references live in `plugin/references/frameworks/`. Check changes with
 | `POST /api/generate` | Body: `{ language, framework, targetUrl, provider?, apiKey? }`. Returns generated files as JSON. |
 | `POST /api/run-tests` | Writes files to a tempdir, installs deps, runs tests. Streams output via SSE. |
 | `POST /api/download-zip` | Streams a zip of the provided files. |
+| `POST /api/agents/repo/github` | Body: `{ url }` (public `https://github.com/owner/repo[/tree/ref]`). Downloads the repo zip and runs the Repo Analyst. Returns `{ repoContext, info }`. |
+| `POST /api/agents/repo/zip` | Raw `application/zip` body (headers `X-QAFG-Filename`, `X-QAFG-Provider`, `X-QAFG-Api-Key`). Same result as the GitHub route. |
+| `POST /api/agents/{intake,plan,architect,engineer}` | The agent pipeline. `plan`/`architect`/`engineer` accept an optional `repoContext`; `intake` accepts `hasRepo`. |
 | `GET /api/providers` | Lists providers and their availability. |
 | `GET /api/health` | Liveness. |
 
@@ -79,6 +153,7 @@ npm run dev:all   # Vite on :5173, Express on :3001
 
 - `.env` is optional. The server boots without any keys — `claude-local` is the default provider.
 - If `claude` isn't on the default PATH, set `CLAUDE_BIN=/full/path/to/claude` or prepend `~/.local/bin` to PATH.
+- Python test runs need Python 3. `pythonBin.js` probes `python`, `py -3` and `python3` (Windows) or `python3` and `python` (elsewhere) with the run-scoped spawn, keeps those that report Python 3.x, and uses each one's own absolute `sys.executable` path (so launch never depends on the working directory). The Windows `python3` Store placeholder (exit code 9009) is skipped. Venv creation tries each interpreter in turn, so one without `venv`/`ensurepip` (e.g. Debian without `python3-venv`) falls back to the next. Override with `QAFG_PYTHON=/full/path/to/python`.
 - `npm run docker:build && npm run docker:up` for containerized runs — but remember `claude-local` won't work inside the container.
 
 ---
@@ -180,7 +255,7 @@ end-to-end with passing tests on Sauce Demo.
 
 ## Security audit — remaining work
 
-Items completed are on `sec/auth-and-path-traversal` (PR open). Items below are still outstanding.
+Only the remainder of C3 is outstanding.
 
 ### ✅ Done
 - [x] **C1** Bind Express to `127.0.0.1`; lock CORS to Vite origin; per-process bearer token + `/api/session` bootstrap
@@ -189,21 +264,43 @@ Items completed are on `sec/auth-and-path-traversal` (PR open). Items below are 
 - [x] **C2** `npm install --ignore-scripts`; static scan (`scanGeneratedFiles`) rejects lifecycle hooks, shell-exec patterns, MSBuild `<Exec>`, curl/wget
 - [x] **M3/M4** Subprocess hard-kill timeout (`runWithTimeout`, 10 min, env-configurable); tempdir `rm -rf` in `finally`
 - [x] **M5 (partial)** Run-tests endpoint now returns generic "Test run failed" instead of raw error message
+- [x] **L5** `/api/generate` validates `language`/`framework` against the known matrix and canonicalises the URL (`normalizeGenerateInput`).
+- [x] **H4** Rate limiting via in-house `middleware/rateLimit.js` (per-IP fixed window, separate bucket per route group): `/api/agents/*` 15/min, `/api/generate` 10/min, `/api/run-tests` 5/min. Env overrides: `QAFG_{AGENT,GENERATE,RUNTESTS}_RATE_MAX` and `_RATE_WINDOW_MS` (validated by `config.js`: positive integers, window up to 2^31-1 ms; invalid values warn and fall back to the defaults). Routing is case-sensitive and the limiters sit behind `requireAuth`. Concurrent test runs are capped separately (`middleware/concurrencyGate.js`, `QAFG_MAX_CONCURRENT_RUNS`, default 2): extra requests get a 429. Every run executes under one deadline (`processScope.js`, `QAFG_RUN_TIMEOUT_MS`, default 20 min, covering install/download/build/test for every stack). Subprocesses are tracked per run (process group on POSIX, `taskkill /T` on Windows); on deadline, failure or timeout the whole tree is killed and reaped before the slot is released, and a cancelled run cannot start new processes. A run whose client disconnects keeps its slot until it finishes or hits the deadline. Windows tree-kill is untested.
+
+- [x] **H3** API key moved to `sessionStorage` (`src/settingsStorage.js`; provider and flags stay in `localStorage`); a key left in `localStorage` by an older version is migrated out; the settings dialog warns when the page is not served from localhost. The dialog's draft lives in component state and is discarded when it closes without saving. Storage objects are obtained through `safeStorage` because merely reading `window.localStorage` can throw when storage is denied; settings then live in memory only.
+- [x] **M1** Security headers with a strict CSP (`middleware/securityHeaders.js`, in-house so no new dependency; `helmet` is an option once installable). `style-src` keeps `'unsafe-inline'` for React inline styles; `script-src` is `'self'` only. Not exercised against a production build in a browser.
+- [x] **M5** `/api/providers` no longer returns a raw error message (the rest were done earlier); a test fails if a route answers with `error.message`.
+- [x] **M6** Startup key-status logs and content-bearing logs (raw model response, received file list, requirements content) are gated behind `DEBUG=qafg:*` (`debug.js`). Operational logs are unchanged.
+- [x] **L3** `archiver` errors no longer throw inside an event callback: a clean 500 if nothing was sent, else the connection is dropped.
+- [x] **L4** `detectProviders()` caches the `claude --version` probe for 30 s, counted from when the probe finishes. One pending probe is shared by all callers until it settles (never replaced), and a hung CLI is killed with its process tree after `QAFG_PROBE_TIMEOUT_MS` (default 10 s) and reported unavailable.
+- [x] **L6** No `dangerouslySetInnerHTML`, `innerHTML`, `eval` or similar in `src/`; `tests/security.test.js` fails if one appears.
+
+Tests: `npm test` (node's built-in runner with its own file discovery). Fixtures that are POSIX shell scripts skip themselves on Windows.
+
+- [~] **C3** Sandboxed test execution, **Python only, opt-in, not yet run against a real Docker daemon** (`sandbox.js`, `sandbox/python.Dockerfile`). See below.
+
+### Sandboxed test execution (C3)
+
+`QAFG_SANDBOX=docker` runs a Python test run inside throwaway Docker containers instead of on the host. Build the image once with `npm run sandbox:build`. Default is `off` (unchanged behavior); a value other than `docker` or `off` is an error, so a typo cannot turn the protection off.
+
+- **Two phases.** Install (network: `pip install`, browser download) and test. Each is a fresh container.
+- **Hardening** (`dockerRunArgs`, tested as data): `--cap-drop ALL`, `no-new-privileges`, `--read-only` root with a small `/tmp` tmpfs, `--pids-limit 512`, memory and CPU caps (`QAFG_SANDBOX_MEMORY`, `QAFG_SANDBOX_CPUS`, swap equals memory), the server's own uid, and exactly one bind mount (the run's temp directory at `/work`). Only an explicit environment is passed, so none of the server's environment (API keys) reaches generated code.
+- **Network deviates from the original audit text.** The audit asked for `--network=none` during tests, but the tests must reach the site under test, so the test phase keeps network (`bridge`) by default. That means generated code can still make outbound requests (exfiltration, internal-network probing). `QAFG_SANDBOX_TEST_NETWORK=none` removes the network for runs that need none. Closing this properly needs an egress allow-list (only the target host), which is not built.
+- **Fail closed.** With the sandbox on, JavaScript, TypeScript, Java and C# runs are refused with a message; they are not run on the host. Headed mode is not available (no display); runs are headless.
+- **Cleanup.** Each container is named and removed with `docker rm -f` after its phase (on success, failure, timeout or disk-limit stop; `QAFG_SANDBOX_PHASE_TIMEOUT_MS`, default 10 min). The removal is bounded, retried, and must be CONFIRMED ("no such container" counts); if it cannot be, the phase fails rather than passing silently. Killing the `docker run` client does not stop its container, so the teardown is also registered with the run scope (`registerCleanup` in `processScope.js`) and `runWithDeadline` awaits it before the slot is freed.
+- **Setup phase** (the network-enabled one) does not execute anything from the generated project: it starts in `/` with `python -I`, deletes `venv`, `.browsers` and `.home` from the workspace first, runs `pip --isolated install --only-binary=:all:` (no config files, no `PIP_*` variables, wheels only so no dependency `setup.py` runs), and `requirements.txt` must be plain requirement lines (no pip options, URLs, VCS links or paths). Egress in this phase is not restricted.
+- **Disk.** `/work` is a host bind mount. A watchdog (every 2 s) stops the container if the workspace exceeds `QAFG_SANDBOX_DISK_MB` (default 3072) or 300,000 entries. This is a watchdog, not a hard quota: a fast writer can overshoot between checks. A hard quota needs a size-limited volume (for example an XFS project quota or a loop-mounted image), not built.
+- **Report is untrusted.** The pytest report comes from a container-writable directory, so the host opens it without following links (`O_NOFOLLOW`, plus an `lstat` check), requires a regular file, caps it at 5 MB, and forwards only a capped, typed shape (2000 tests, 20,000 chars per text field).
+- **Local targets.** A framework whose files point at `localhost`, `127.x`, `[::1]` or `0.0.0.0` is refused up front, because inside the container those are the container itself. Use a URL the container can reach or `QAFG_SANDBOX=off`.
+- **Reported settings.** The report shows the effective browser settings (always headless, no slow motion in the sandbox), not the requested ones.
+- **Not verified:** nothing here was run against a real Docker daemon (none was available). Tested with a fake `docker` on `PATH` that records its calls. The image build, `python -I -m playwright install` and `pip --isolated` inside the container, Chromium in a read-only container, bind-mount ownership and the O_NOFOLLOW behavior on Windows are untested.
+- Does not apply when the server itself runs in the provided Docker image (no Docker socket there); use it on a host with Docker.
 
 ### 🔲 To do
 
 | ID | Severity | Item |
 |----|----------|------|
-| C3 | Critical | **Sandbox test execution** — run each language subprocess in a Docker container (`--network=none` for test phase, network only for install/browser-download phase). Blocks true public deployment. |
-| H3 | High | **API key storage** — move from `localStorage` to `sessionStorage`; warn user if page is not on `localhost`; scrub key from state on modal close without save. |
-| H4 | High | **Rate limiting** — add `express-rate-limit` to `/api/generate` (expensive AI call) and `/api/run-tests` (RCE surface). |
-| M1 | Medium | **Helmet** — add `helmet()` middleware with a strict CSP for production builds. |
-| M5 | Medium | **Error message sanitisation** — audit all remaining `res.status(500).json({ error: error.message })` calls and replace with generic messages; log real errors server-side only. |
-| M6 | Medium | **Debug log cleanup** — gate `console.log("Anthropic API key: ✓ loaded")` and similar startup logs behind `DEBUG=qafg:*`. |
-| L3 | Low | **`archiver` error safety** — `archive.on('error')` re-throws inside an async callback; wrap to respond cleanly instead of crashing the process. |
-| L4 | Low | **Cache provider detection** — `detectProviders()` spawns `claude --version` on every `/api/providers` poll; cache result for 30 s. |
-| L5 | Low | **Input allow-lists** — validate `language` and `framework` from `/api/generate` against known enum values before they enter the prompt. |
-| L6 | Low | **File viewer XSS audit** — confirm no `dangerouslySetInnerHTML` or unsanitised render of generated file content in the React viewer; add a test assertion. |
+| C3 | Critical | Remaining: sandbox runners for JavaScript/TypeScript, Java and C#; an egress allow-list for the setup and test phases; a hard disk quota; verify against a real Docker daemon. |
 
 ---
 
