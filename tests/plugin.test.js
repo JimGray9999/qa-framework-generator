@@ -38,7 +38,8 @@ test("plugin: the marketplace entry points at the plugin", () => {
 
 test("plugin: every skill has a matching name and a description", () => {
   for (const dir of readdirSync(SKILLS)) {
-    const text = readFileSync(join(SKILLS, dir, "SKILL.md"), "utf8");
+    // Git on Windows may check these files out with CRLF line endings.
+    const text = readFileSync(join(SKILLS, dir, "SKILL.md"), "utf8").replace(/\r\n/g, "\n");
     const front = text.match(/^---\n([\s\S]*?)\n---\n/)?.[1];
     assert.ok(front, `${dir}: no frontmatter`);
     assert.equal(front.match(/^name: (.+)$/m)?.[1], dir);
