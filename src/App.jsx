@@ -1212,16 +1212,26 @@ const SettingsModal = ({ settings, providerStatus, hosted, onSave, onClose }) =>
             <label style={{ display: 'block', marginTop: '16px', fontSize: '0.75rem', color: '#71717a', textTransform: 'uppercase', letterSpacing: '.06em' }}>API Key</label>
             <input
               type="password"
+              autoComplete="off"
               value={draft.apiKey}
               onChange={(e) => { setDraft({ ...draft, apiKey: e.target.value }); if (saveError) setSaveError(''); }}
               placeholder={({ 'anthropic-api': 'sk-ant-...', openai: 'sk-...', grok: 'xai-...', perplexity: 'pplx-...' })[draft.provider] || 'sk-...'}
               style={{ width: '100%', marginTop: '6px', padding: '10px', background: 'rgba(255,255,255,.04)', color: '#e4e4e7', border: `1px solid ${saveError ? 'rgba(239,68,68,.6)' : 'rgba(255,255,255,.1)'}`, borderRadius: '8px', fontFamily: "'Inter', sans-serif", fontSize: '0.85rem', boxSizing: 'border-box', outline: 'none' }}
             />
+            {settings.apiKey && (
+              <button
+                onClick={() => onSave({ ...settings, apiKey: '' })}
+                style={{ marginTop: '8px', background: 'transparent', color: '#a5b4fc', border: 'none', padding: 0, cursor: 'pointer', fontFamily: "'Inter', sans-serif", fontSize: '0.78rem', textDecoration: 'underline' }}
+              >
+                Forget my key
+              </button>
+            )}
             {saveError && <div style={{ marginTop: '8px', fontSize: '0.78rem', color: '#f87171' }}>{saveError}</div>}
             {!isLocalHost(window.location.hostname) && (
               <div style={{ marginTop: '8px', fontSize: '0.78rem', color: '#fbbf24', lineHeight: 1.5 }}>
-                {hosted && 'Your key is sent to this site with each request and passed on to the provider you chose. The app does not store it. '}
-                Warning: this page is not served from localhost. Anyone who controls this site or the network path to it can read a key entered here. Use a key you can revoke, or run the app locally.
+                {hosted
+                  ? 'Your key is sent to this site with each request and passed on to the provider you chose. The site does not store it, but whoever runs it could read it. Create a separate key with a low spending limit and delete it when you are done, or run the app on your own computer.'
+                  : 'Warning: this page is not served from localhost. Anyone who controls this site or the network path to it can read a key entered here. Use a key you can revoke, or run the app locally.'}
               </div>
             )}
           </>

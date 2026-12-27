@@ -155,6 +155,10 @@ Text from a live page is attacker-controlled too, so the manual and agent paths 
 `QAFG_HOSTED=true` turns the app into a public generate-and-download site (`hosted.js`, `Dockerfile.hosted`). Do not weaken:
 - **Visitors bring their own AI key.** `checkHostedRequest` runs before any page fetch or upload and again in `generateWithProvider`.
   Keys in the server's environment and the local Claude CLI are never used, and the server does not store or log visitor keys.
+- **Keys stay out of the log.** Errors go through `logError` (`logError.js`), which on a public site logs only the error's type, status and
+  location: a provider's reply, a failed request object or node's JSON errors can contain the key. Never `console.error` an error object
+  or its message in code hosted mode reaches. `tests/keyLeak.test.js` makes every route fail in many ways and searches the log and replies.
+- **The page loads nothing from other sites** (fonts are in `public/fonts`), and API answers are `no-store`.
 - **No generated code runs.** `/api/run-tests` answers 403 and the UI hides the Tests tab.
 - **It fails closed.** The server will not start without `QAFG_PUBLIC_ORIGIN` (https, except localhost) and `QAFG_TRUST_PROXY` (number of
   reverse proxies; a wrong value either merges all visitors into one rate limit or lets them forge their address).
