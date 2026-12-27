@@ -155,7 +155,7 @@ test('L4: a hung CLI is killed and reported unavailable', { skip: process.platfo
   chmodSync(bin, 0o755);
   const prev = { bin: process.env.CLAUDE_BIN, t: process.env.QAFG_PROBE_TIMEOUT_MS };
   process.env.CLAUDE_BIN = bin;
-  process.env.QAFG_PROBE_TIMEOUT_MS = '300';
+  process.env.QAFG_PROBE_TIMEOUT_MS = '1500'; // macOS can take over 300 ms to start a new script
   try {
     const { detectProviders, clearProviderCache } = await import('../providers.js');
     clearProviderCache();
