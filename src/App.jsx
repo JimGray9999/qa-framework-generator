@@ -137,12 +137,16 @@ const QAFrameworkGenerator = () => {
     headed: false,
     slowMo: 0,
   });
-  const [settings, setSettings] = useState(loadSettings);
+  const [storedSettings, setSettings] = useState(loadSettings);
+  // Public website (server's hosted mode): visitors use their own key, and nothing runs on the server.
+  const [hosted, setHosted] = useState(false);
+  const settings = hosted && storedSettings.provider === 'claude-local' ? { ...storedSettings, provider: 'anthropic-api' } : storedSettings;
   const [showSettings, setShowSettings] = useState(false);
   const [providerStatus, setProviderStatus] = useState(null);
   const tokenRef = useRef(null);
 
-  const API_BASE = 'http://localhost:3001';
+  // The built app is served by the API server itself; only the Vite dev server is on another port.
+  const API_BASE = import.meta.env.DEV ? 'http://localhost:3001' : '';
 
   // The server mints a new bearer token every time it starts. Fetch it lazily, and on
   // a 401 (server restarted since page load, or it was down when the page loaded)
@@ -151,6 +155,7 @@ const QAFrameworkGenerator = () => {
     const r = await fetch(`${API_BASE}/api/session`);
     const d = await r.json();
     tokenRef.current = d.token;
+    setHosted(!!d.hosted);
     return d.token;
   };
 
@@ -459,7 +464,7 @@ const QAFrameworkGenerator = () => {
     { id: 'agents',   label: 'Agents',   icon: <IconAgents /> },
     { id: 'config',   label: 'Quick Start',   icon: <IconGrid /> },
     { id: 'explorer', label: 'Files',    icon: <IconFolder /> },
-    { id: 'testrun',  label: 'Tests',    icon: <IconPlay /> },
+    ...(hosted ? [] : [{ id: 'testrun',  label: 'Tests',    icon: <IconPlay /> }]),
     { id: 'library',  label: 'Library',  icon: <IconClock /> },
   ];
 
@@ -510,6 +515,7 @@ const QAFrameworkGenerator = () => {
         <SettingsModal
           settings={settings}
           providerStatus={providerStatus}
+          hosted={hosted}
           onSave={(s) => { saveSettings(s); setShowSettings(false); }}
           onClose={() => setShowSettings(false)}
         />
@@ -1128,7 +1134,7 @@ const QAFrameworkGenerator = () => {
 
 // ─── Settings Modal (unchanged) ───────────────────────────────────────────────
 
-const SettingsModal = ({ settings, providerStatus, onSave, onClose }) => {
+const SettingsModal = ({ settings, providerStatus, hosted, onSave, onClose }) => {
   const [draft, setDraft] = useState(settings);
   const [saveError, setSaveError] = useState('');
   const providers = [
@@ -1137,7 +1143,7 @@ const SettingsModal = ({ settings, providerStatus, onSave, onClose }) => {
     { id: 'openai',         label: 'OpenAI (ChatGPT)' },
     { id: 'grok',           label: 'Grok (xAI)' },
     { id: 'perplexity',     label: 'Perplexity' },
-  ];
+  ].filter(p => !hosted || p.id !== 'claude-local');
   const current    = providerStatus?.[draft.provider];
   const requiresKey = current?.requiresKey;
   const available  = current?.available !== false;
@@ -1214,6 +1220,7 @@ const SettingsModal = ({ settings, providerStatus, onSave, onClose }) => {
             {saveError && <div style={{ marginTop: '8px', fontSize: '0.78rem', color: '#f87171' }}>{saveError}</div>}
             {!isLocalHost(window.location.hostname) && (
               <div style={{ marginTop: '8px', fontSize: '0.78rem', color: '#fbbf24', lineHeight: 1.5 }}>
+                {hosted && 'Your key is sent to this site with each request and passed on to the provider you chose. The app does not store it. '}
                 Warning: this page is not served from localhost. Anyone who controls this site or the network path to it can read a key entered here. Use a key you can revoke, or run the app locally.
               </div>
             )}
@@ -1234,7 +1241,7 @@ const SettingsModal = ({ settings, providerStatus, onSave, onClose }) => {
           <button onClick={onClose} style={{ background: 'transparent', color: '#71717a', border: '1px solid rgba(255,255,255,.12)', padding: '8px 16px', borderRadius: '8px', cursor: 'pointer', fontFamily: "'Inter', sans-serif" }}>Cancel</button>
           <button
             onClick={() => {
-              if (requiresKey && !draft.apiKey) { setSaveError('Key required, or change to Claude (Local CLI)'); return; }
+              if (requiresKey && !draft.apiKey) { setSaveError(hosted ? 'Enter your API key' : 'Key required, or change to Claude (Local CLI)'); return; }
               onSave(draft);
             }}
             style={{ background: 'linear-gradient(135deg,#5b5fc7,#7c3aed)', color: 'white', border: 'none', padding: '8px 18px', borderRadius: '8px', cursor: 'pointer', fontFamily: "'Inter', sans-serif", fontWeight: 600 }}

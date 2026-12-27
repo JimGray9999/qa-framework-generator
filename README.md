@@ -93,6 +93,27 @@ An AI-powered web application that generates complete test automation frameworks
    - Expand individual tests to see error details
    - Download the framework as a ZIP for your own projects
 
+## Host it as a public website
+
+Hosted mode lets visitors generate and download frameworks with their own AI key. It never uses your keys and never runs generated code.
+
+```bash
+docker build -f Dockerfile.hosted -t qa-framework-site .
+```
+
+```bash
+docker run -p 3001:3001 -e QAFG_PUBLIC_ORIGIN=http://localhost:3001 -e QAFG_TRUST_PROXY=0 qa-framework-site
+```
+
+On a hosting platform, set these and run a single instance:
+
+| Variable | Value |
+|---|---|
+| `QAFG_PUBLIC_ORIGIN` | The site's address, e.g. `https://qa.example.com` |
+| `QAFG_TRUST_PROXY` | Number of reverse proxies in front of the app, usually `1` |
+
+Sites that build their page with JavaScript, such as Sauce Demo, get generic selectors, because hosted mode does not render pages by default.
+
 ## Claude Code Plugin
 
 [`plugin/`](plugin/README.md) offers the same idea as a Claude Code plugin. It generates a framework from a live site, and also converts existing suites, such as Selenium to Playwright. It runs without this app.

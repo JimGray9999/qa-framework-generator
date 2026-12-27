@@ -8,18 +8,22 @@
 // - a fresh, throw-away browser context per render, closed in `finally`, under one deadline;
 // - one render at a time, so a burst of requests cannot start many browsers.
 // Limits: the guard resolves DNS itself, so a rebinding host could still differ from what the
-// browser resolves (the same gap as the plain fetch); WebSocket connections are not intercepted.
+// browser resolves (the plain fetch in safeFetch.js does not have this gap); WebSocket connections are not intercepted.
 //
 // Playwright is an OPTIONAL dependency: it is loaded on demand, and without it (or without a
 // browser) the caller keeps the static analysis. Install with:
 //   npm install --no-save playwright && npx playwright install chromium
 
+import { isHosted } from "./hosted.js";
+
 const MAX_HTML = 200_000;
 const SKIPPED_TYPES = new Set(["image", "media", "font"]);
 const PASS_THROUGH = /^(data|blob|about):/i;
 
+// Hosted mode: off unless asked for, because the browser resolves DNS itself, so the guard's check can be
+// sidestepped by DNS rebinding.
 export function renderingEnabled(env = process.env) {
-  return String(env.QAFG_RENDER_PAGES || "auto").toLowerCase() !== "off";
+  return String(env.QAFG_RENDER_PAGES || (isHosted(env) ? "off" : "auto")).toLowerCase() !== "off";
 }
 
 export async function loadChromium() {

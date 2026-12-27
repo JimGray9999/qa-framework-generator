@@ -28,7 +28,7 @@ and is chosen via the Settings modal (⚙ in the header). Selection persists in
 | Provider | ID | Auth | Notes |
 |---|---|---|---|
 | Claude (Local CLI) | `claude-local` | Subscription via `claude` CLI | Default. Spawns `claude -p --output-format text`. No key required. **Does not work inside Docker.** |
-| Anthropic API | `anthropic-api` | `ANTHROPIC_API_KEY` (env or Settings) | Uses `@anthropic-ai/sdk`. |
+| Anthropic API | `anthropic-api` | `ANTHROPIC_API_KEY` (env or Settings) | Uses `@anthropic-ai/sdk`. `QAFG_ANTHROPIC_MODEL` overrides the model. |
 | OpenAI (ChatGPT) | `openai` | `OPENAI_API_KEY` (env or Settings) | Uses the chat-completions endpoint. |
 
 Key implementation details:
@@ -126,6 +126,8 @@ Text from a live page is attacker-controlled too, so the manual and agent paths 
   a throw-away context under one 15 s deadline, and only one render runs at a time. Gaps: DNS rebinding (the guard resolves separately
   from the browser) and WebSockets are not covered. Tested against a local client-rendered fixture with real Chromium; not yet
   exercised through `/api/generate` or against a real site.
+- **Plain fetch** (`safeFetch.js`): resolves DNS once, checks every address (IPv4 and IPv6), connects to exactly those addresses, and
+  checks every redirect hop. DNS rebinding is therefore covered here, but still not for rendered pages.
 - **Published demo credentials** (`demoCredentials.js`): sites like Sauce Demo print their own test logins ("Accepted usernames are: ...",
   "Password for all users: ..."). This is a deliberate, narrow exception to credential redaction. The extractor needs an explicit
   accepted/demo/test/sample phrase AND a later "password ... :" phrase, takes at most 8 username tokens from `[A-Za-z0-9_.@+-]`, and a
@@ -144,6 +146,22 @@ Text from a live page is attacker-controlled too, so the manual and agent paths 
   is never removed under a live process.
   Observed on `claude` 2.1.332: in isolated mode a prompt that asks the model to use a tool it does not have sometimes makes the CLI
   stall instead of answering (cause unknown); the timeout bounds it.
+
+---
+
+## Hosted mode (public website)
+
+`QAFG_HOSTED=true` turns the app into a public generate-and-download site (`hosted.js`, `Dockerfile.hosted`). Do not weaken:
+- **Visitors bring their own AI key.** `checkHostedRequest` runs before any page fetch or upload and again in `generateWithProvider`.
+  Keys in the server's environment and the local Claude CLI are never used, and the server does not store or log visitor keys.
+- **No generated code runs.** `/api/run-tests` answers 403 and the UI hides the Tests tab.
+- **It fails closed.** The server will not start without `QAFG_PUBLIC_ORIGIN` (https, except localhost) and `QAFG_TRUST_PROXY` (number of
+  reverse proxies; a wrong value either merges all visitors into one rate limit or lets them forge their address).
+- `/api/session` gives any visitor a token, so the token is not a login. Protection is having nothing valuable behind it, plus limits:
+  per-address rate limits and `QAFG_MAX_CONCURRENT_GENERATIONS` (default 8) model calls at once. Both live in memory, so run one instance.
+- **Page rendering is off by default** (DNS rebinding, see `pageRender.js`), so client-rendered sites such as Sauce Demo yield no real
+  selectors or demo credentials. `QAFG_RENDER_PAGES=auto` plus Playwright turns it on; `Dockerfile.hosted` does not include Playwright.
+- **Not verified:** the Docker image build, a real hosting platform, and a real provider call. Tested with a stand-in for the Anthropic SDK.
 
 ---
 
