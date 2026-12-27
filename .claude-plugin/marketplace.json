@@ -1,7 +1,13 @@
 {
   "name": "qa-framework-generator",
-  "owner": { "name": "Jim Gray" },
+  "description": "QA test automation framework generation and conversion.",
+  "owner": { "name": "Jim Gray", "url": "https://github.com/JimGray9999" },
   "plugins": [
+    {
+      "name": "qa-framework",
+      "source": "./plugin",
+      "description": "Generate a test automation framework from a live site, or convert an existing one to another framework or language."
+    },
     {
       "name": "qa-framework-generator",
       "source": "./",

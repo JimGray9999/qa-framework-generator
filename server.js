@@ -884,6 +884,54 @@ app.post("/api/download-zip", async (req, res) => {
   }
 });
 
+// Detect language from files (C# takes precedence when present so we don't run pip for C#/Playwright)
+function detectLanguage(files) {
+  const hasCSharp = files.some((f) => {
+    const n = (f.name || '').toLowerCase();
+    const p = (f.path || '').toLowerCase();
+    const full = (p + n);
+    return n.endsWith('.csproj') || full.includes('.csproj') || n.endsWith('.cs') || full.endsWith('.cs');
+  });
+  if (hasCSharp) return 'csharp';
+
+  const hasJava = files.some((f) => {
+    const n = (f.name || '').toLowerCase();
+    return n === 'pom.xml' || n.endsWith('.java');
+  });
+  if (hasJava) return 'java';
+
+  const hasTypeScript = files.some((f) => {
+    const n = (f.name || '').toLowerCase();
+    return n === 'tsconfig.json' || n === 'playwright.config.ts' || n.endsWith('.ts');
+  });
+  if (hasTypeScript) return 'typescript';
+
+  const hasJavaScript = files.some((f) => {
+    const n = (f.name || '').toLowerCase();
+    return n === 'package.json' || n === 'playwright.config.js' || n === 'playwright.config.mjs';
+  });
+  if (hasJavaScript) return 'javascript';
+
+  const hasPython = files.some((f) => {
+    const n = (f.name || '').toLowerCase();
+    const p = (f.path || '').toLowerCase();
+    const full = (p + n).toLowerCase();
+    return n.endsWith('.py') || full.endsWith('.py') || n === 'requirements.txt' || full.includes('requirements.txt');
+  });
+  if (hasPython) return 'python';
+
+  return 'python'; // Default fallback
+}
+
+// Cap on simultaneously executing test runs. A per-minute rate limit cannot bound this:
+// each run can last up to QAFG_TEST_TIMEOUT_MS (10 min), so a handful of requests per
+// minute would otherwise pile up dozens of browsers and package installs.
+const testRunGate = createConcurrencyGate(envInt('QAFG_MAX_CONCURRENT_RUNS', 2));
+
+// Upper bound on a whole run (dependency install, browser download, build AND tests).
+// QAFG_TEST_TIMEOUT_MS only covers the final test process; setup phases had no limit.
+const RUN_DEADLINE_MS = envInt('QAFG_RUN_TIMEOUT_MS', 20 * 60 * 1000, { max: MAX_TIMER_MS });
+
 // Run tests endpoint
 app.post("/api/run-tests", async (req, res) => {
   const { files: rawFiles, browser = 'chromium', headed = false, slowMo = 0 } = req.body;

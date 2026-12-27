@@ -4,39 +4,19 @@ An AI-powered web application that generates complete test automation frameworks
 
 ![AI-Powered](https://img.shields.io/badge/AI-Powered-purple) ![Docker](https://img.shields.io/badge/Docker-Ready-blue) ![License](https://img.shields.io/badge/License-MIT-green)
 
-## Demo
-
-<!-- Replace VIDEO_ID with your actual video asset ID after uploading -->
-<!-- To add video: drag and drop MP4 into GitHub issue/PR, copy the URL, paste here -->
-
-https://github.com/user-attachments/assets/VIDEO_ID_HERE
-
-> *Click to watch the full demo (90 seconds)*
-
 ## Screenshots
 
-### Full Application View
-<!-- Replace with actual screenshot -->
-![Full App](./screenshots/full-app.png)
+![Agent pipeline showing a drafted test plan awaiting approval](./screenshots/agent-pipeline.png)
 
-*Three-panel layout: Configuration, IDE-style code viewer, and test report*
+*Describe what to test, and the agents draft a plan for you to edit and approve before any code is written.*
 
-### Generated Code with IDE Viewer
-![Code Viewer](./screenshots/code-viewer.png)
+![File explorer showing a generated page object](./screenshots/code-viewer.png)
 
-*Browse generated files with folder structure, line numbers, and syntax highlighting*
+*Browse the generated framework, here a Python and Playwright page object for a public demo login page.*
 
-### Live Test Report
-![Test Report](./screenshots/test-report.png)
+![Test report with five passing tests](./screenshots/test-report.png)
 
-*Allure-style test report with pass/fail metrics and expandable error details*
-
-### Browser & Headed Mode Options
-![Config Options](./screenshots/config-options.png)
-
-*Choose your browser (Chromium, Firefox, WebKit) and toggle headed mode to watch tests run*
-
----
+*Run the generated tests and read the results in the app.*
 
 ## Features
 
@@ -112,6 +92,14 @@ https://github.com/user-attachments/assets/VIDEO_ID_HERE
    - See pass/fail metrics in the visual report
    - Expand individual tests to see error details
    - Download the framework as a ZIP for your own projects
+
+## Claude Code Plugin
+
+[`plugin/`](plugin/README.md) offers the same idea as a Claude Code plugin. It generates a framework from a live site, and also converts existing suites, such as Selenium to Playwright. It runs without this app.
+
+```bash
+claude --plugin-dir ./plugin
+```
 
 ## Project Structure
 
