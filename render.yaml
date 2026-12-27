@@ -1,0 +1,25 @@
+# Public website on Render's free plan. Setup steps: "Host it as a public website" in README.md.
+services:
+  - type: web
+    name: qa-framework-generator
+    runtime: docker
+    dockerfilePath: ./Dockerfile.hosted
+    plan: free
+    region: virginia
+    branch: main
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "3001"
+      # The site's https address. Render asks for it when the Blueprint is created.
+      - key: QAFG_PUBLIC_ORIGIN
+        sync: false
+      # Confirmed on another Render service on 2026-12-25; Render does not document the number.
+      - key: QAFG_TRUST_PROXY
+        value: "3"
+      # Rendering peaked near 330 MB in a test and the free plan has 512 MB. Render may also refuse
+      # Chromium's sandbox, in which case "auto" falls back to the plain fetch.
+      - key: QAFG_RENDER_PAGES
+        value: "off"
+      - key: QAFG_MAX_CONCURRENT_GENERATIONS
+        value: "4"

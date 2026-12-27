@@ -110,9 +110,19 @@ On a hosting platform, set these and run a single instance:
 | Variable | Value |
 |---|---|
 | `QAFG_PUBLIC_ORIGIN` | The site's address, e.g. `https://qa.example.com` |
-| `QAFG_TRUST_PROXY` | Number of reverse proxies in front of the app, usually `1` |
+| `QAFG_TRUST_PROXY` | Number of reverse proxies in front of the app. It differs per platform (`3` on Render) |
 
 Sites that build their page with JavaScript, such as Sauce Demo, are read with a headless Chromium. It runs only with Chromium's sandbox, which Docker allows with `--cap-add=SYS_ADMIN`. If your platform does not allow that, those sites get generic selectors. See "Hosted mode" in [CLAUDE.md](CLAUDE.md) for the alternatives.
+
+### Free on Render
+
+`render.yaml` sets everything up. In Render, choose **New > Blueprint** and pick this repository. When asked for `QAFG_PUBLIC_ORIGIN`, enter `https://qa-framework-generator.onrender.com`. If Render gives the site a different address, change the variable to match, or the site will not work in the browser.
+
+- The site sleeps after 15 minutes without visitors and takes about a minute to wake.
+- Free services in one Render workspace share 750 hours a month.
+- Page rendering is off to stay within 512 MB of memory, so JavaScript-built sites get generic selectors. To try it, set `QAFG_RENDER_PAGES` to `auto` and watch the log.
+
+These limits are as published in December 2026.
 
 ## Claude Code Plugin
 

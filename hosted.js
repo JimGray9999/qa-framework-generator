@@ -26,7 +26,7 @@ export function hostedConfig(env = process.env) {
   // a visitor can forge their address, so it has to be stated, not guessed.
   const hops = String(env.QAFG_TRUST_PROXY ?? "").trim();
   if (!/^\d$/.test(hops)) {
-    throw new Error("Hosted mode needs QAFG_TRUST_PROXY set to the number of reverse proxies in front of the app (0 if none, 1 for most hosting platforms)");
+    throw new Error("Hosted mode needs QAFG_TRUST_PROXY set to the number of reverse proxies in front of the app (0 if none; it differs per platform, see README.md)");
   }
   return { hosted: true, publicOrigin: url.origin, trustProxy: Number(hops) };
 }
