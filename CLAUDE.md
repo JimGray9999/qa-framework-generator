@@ -50,6 +50,14 @@ The response includes `promptSource` so runs can be compared.
 
 ---
 
+## Claude Code plugin
+
+`plugin/` is a standalone Claude Code plugin (`qa-framework`), listed in `.claude-plugin/marketplace.json`.
+It is separate from root `skills/`, which holds prompt fragments that `skills.js` loads for the web app.
+Framework references live in `plugin/references/frameworks/`. Check changes with `claude plugin validate --strict plugin`.
+
+---
+
 ## HTTP API
 
 | Endpoint | Purpose |
