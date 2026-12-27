@@ -4,17 +4,25 @@ import { fileURLToPath } from "url";
 
 const SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), "skills");
 
-// Languages migrated to skills so far. Others fall back to getLanguagePrompt().
-const LANGUAGE_SKILLS = { python: "qa-playwright-python" };
+// Every supported language has a skill; getLanguagePrompt() stays as the fallback
+// if a SKILL.md is missing or malformed.
+const LANGUAGE_SKILLS = {
+  python: "qa-playwright-python",
+  csharp: "qa-playwright-csharp",
+  "c#": "qa-playwright-csharp",
+  java: "qa-playwright-java",
+  javascript: "qa-playwright-javascript",
+  typescript: "qa-playwright-typescript"
+};
 
 export function skillNameFor(language) {
   return LANGUAGE_SKILLS[(language || "python").toLowerCase()] || null;
 }
 
-function readSkill(name) {
-  const file = join(SKILLS_DIR, name, "SKILL.md");
-  if (!existsSync(file)) return null;
-  const raw = readFileSync(file, "utf8");
+// Parses SKILL.md text into { "<heading, lowercased>": body }. Accepts LF or CRLF:
+// git on Windows checks files out with CRLF, which used to defeat the heading match.
+export function parseSkill(text) {
+  const raw = String(text).replace(/\r\n?/g, "\n");
   const body = raw.replace(/^---\n[\s\S]*?\n---\n/, "");
   const sections = {};
   let current = null;
@@ -25,6 +33,12 @@ function readSkill(name) {
   }
   for (const k of Object.keys(sections)) sections[k] = sections[k].join("\n").trim();
   return sections;
+}
+
+function readSkill(name) {
+  const file = join(SKILLS_DIR, name, "SKILL.md");
+  if (!existsSync(file)) return null;
+  return parseSkill(readFileSync(file, "utf8"));
 }
 
 // Returns { fileList, rules } in the same shape as getLanguagePrompt(), or null
