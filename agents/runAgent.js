@@ -1,5 +1,6 @@
 import { extractJSON } from "./json.js";
 import { agentError } from "./catalog.js";
+import { logError } from "../logError.js";
 
 // Shared agent runner: one model call that must return JSON passing `validate`.
 // On a parse or validation failure it retries once, feeding the error back so the
@@ -19,7 +20,7 @@ export async function runAgent({ name, system, prompt, generate, provider, apiKe
       currentPrompt = `${prompt}\n\nYour previous response was rejected: ${err.message}\nReturn ONLY corrected, valid JSON.`;
     }
   }
-  console.error(`[agent:${name}] failed after retry:`, lastError?.message);
+  logError(`[agent:${name}] failed after retry:`, lastError);
   throw agentError(`The ${name} agent returned output that failed validation. Try again.`);
 }
 

@@ -30,6 +30,7 @@ import { runTestPlanner } from "./agents/testPlanner.js";
 import { runArchitect, validateArchitecture } from "./agents/architect.js";
 import { runEngineer } from "./agents/engineer.js";
 import { sanitizeRepoContext } from "./agents/repoAnalyst.js";
+import { logError } from "./logError.js";
 import { parseGitHubUrl, downloadGitHubZip } from "./repo/github.js";
 import { analyzeRepoBuffer } from "./repo/analyze.js";
 
@@ -75,10 +76,12 @@ app.use(cors({
     // Same-origin (no Origin header, e.g. curl from localhost) is allowed.
     if (!origin) return cb(null, true);
     if (ALLOWED_ORIGINS.includes(origin)) return cb(null, true);
-    return cb(new Error(`Origin ${origin} not allowed`));
+    return cb(Object.assign(new Error('Origin not allowed'), { status: 403 }));
   },
   credentials: true
 }));
+// Answers can hold the session token or a visitor's work: no browser or proxy may keep a copy.
+app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 app.use(express.json({ limit: '10mb' }));
 
 // Bearer token: generated per process start if not provided via env.
@@ -529,7 +532,7 @@ ACTUAL PAGE ANALYSIS for ${targetUrl}${pageData.rendered ? ' (read from the page
 
 USE THESE REAL SELECTORS in your page objects. If specific selectors aren't available, use defensive checks like page.title() or page.url.`;
   } catch (fetchError) {
-    console.log("Could not fetch target page:", fetchError.message);
+    logError("Could not fetch target page:", HOSTED ? fetchError : fetchError.message);
     pageAnalysis = `Could not fetch ${targetUrl} for analysis. Generate defensive tests that check page.title(), page.url, and use generic selectors.`;
   }
 
@@ -546,7 +549,7 @@ app.get("/api/providers", async (req, res) => {
     const providers = await detectProviders();
     res.json({ providers });
   } catch (error) {
-    console.error("Provider detection failed:", error);
+    logError("Provider detection failed:", error);
     res.status(500).json({ error: 'Could not detect providers. Check the server log.' });
   }
 });
@@ -606,7 +609,7 @@ Use \\n for newlines, \\" for quotes. Output ONLY valid JSON.`;
     try {
       files = validateGeneratedFiles(parsed.files);
     } catch (e) {
-      console.error('[generate] rejected model output:', e.message);
+      logError('[generate] rejected model output:', e);
       throw agentError(`The model returned an invalid file list (${e.message}). Try again.`);
     }
     parsed = { files, summary: String(parsed.summary ?? '').slice(0, 2000) };
@@ -618,7 +621,7 @@ Use \\n for newlines, \\" for quotes. Output ONLY valid JSON.`;
     });
     
   } catch (error) {
-    console.error("Error:", error);
+    logError("[/api/generate]", error);
     // Only deliberately user-facing errors are echoed (validation, missing key, ...); anything
     // else (provider stderr, internals) stays in the server log.
     res.status(error.expose ? 400 : 500).json({ error: error.expose ? error.message : 'Generation failed. Check the server log.' });
@@ -647,7 +650,7 @@ const agentDeps = (body, { untrusted = false } = {}) => ({
   generate: untrusted ? (args) => generateWithProvider({ ...args, isolated: true }) : generateWithProvider,
   provider: body.provider,
   apiKey: body.apiKey,
-  onEvent: (e) => console.log(`[agent:${e.agent}] attempt ${e.attempt} ${e.ok ? 'ok' : 'rejected: ' + e.error}`),
+  onEvent: (e) => console.log(`[agent:${e.agent}] attempt ${e.attempt} ${e.ok ? 'ok' : HOSTED ? 'rejected' : 'rejected: ' + e.error}`),
 });
 
 function agentRoute(handler) {
@@ -655,7 +658,7 @@ function agentRoute(handler) {
     try {
       res.json(await handler(req.body || {}, req));
     } catch (error) {
-      console.error('[%s]', req.path, error);
+      logError(`[${req.path}]`, error);
       // Only deliberately user-facing errors are echoed; everything else stays generic.
       res.status(error.expose ? 400 : 500).json({ error: error.expose ? error.message : 'Agent failed. Check server logs.' });
     }
@@ -699,7 +702,7 @@ app.use('/api/agents/repo/zip', (err, req, res, next) => {
   if (err?.type === 'entity.too.large') {
     return res.status(413).json({ error: `That zip is larger than ${Math.round(MAX_REPO_ZIP_BYTES / 1048576)} MB. Upload a trimmed zip.` });
   }
-  console.error('[/api/agents/repo/zip]', err);
+  logError('[/api/agents/repo/zip]', err);
   res.status(400).json({ error: 'Could not read the uploaded file.' });
 });
 
@@ -820,7 +823,7 @@ app.post("/api/download-zip", async (req, res) => {
     // An archiver error arrives as an event, so throwing here would be an uncaught exception that
     // takes the process down (audit L3). Answer cleanly if nothing was sent, else drop the connection.
     archive.on('error', (err) => {
-      console.error("ZIP error:", err);
+      logError("ZIP error:", err);
       if (!res.headersSent) {
         res.removeHeader('Content-Type');
         res.removeHeader('Content-Disposition');
@@ -838,7 +841,7 @@ app.post("/api/download-zip", async (req, res) => {
 
     await archive.finalize();
   } catch (error) {
-    console.error("ZIP error:", error);
+    logError("ZIP error:", error);
     if (!res.headersSent) {
       res.status(500).json({ error: 'Could not create the zip.' });
     }
@@ -1805,6 +1808,15 @@ if (SERVE_FRONTEND) {
     res.sendFile(join(__dirname, 'dist', 'index.html'));
   });
 }
+
+// Last: whatever reached no other handler (a malformed body, a refused origin). Express's own handler would log
+// the error text, which can quote the request body.
+app.use((err, req, res, next) => {
+  logError('[request]', err);
+  if (res.headersSent) return res.destroy();
+  const status = err?.status >= 400 && err.status < 500 ? err.status : 500;
+  res.status(status).json({ error: status === 403 ? 'Origin not allowed.' : status === 500 ? 'Something went wrong.' : 'Invalid request.' });
+});
 
 const PORT = process.env.PORT || 3001;
 // Bind to loopback by default so the server is not reachable from the LAN.
